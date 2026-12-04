@@ -56,7 +56,7 @@ func NewClient(config Config) *Client {
 }
 
 func (c *Client) Create(ctx context.Context, idempotencyKey string, request core.WorkloadRequest) (core.RemoteResource, error) {
-	name := externalName(idempotencyKey)
+	name := c.ManagedResourceName(idempotencyKey)
 	payload, err := newCreatePodRequest(name, request)
 	if err != nil {
 		return core.RemoteResource{}, err
@@ -402,7 +402,7 @@ func containerUptime(pod podResponse) time.Duration {
 	return time.Duration(pod.Runtime.Uptime) * time.Second
 }
 
-func externalName(idempotencyKey string) string {
+func (c *Client) ManagedResourceName(idempotencyKey string) string {
 	name := core.ManagedExternalName(idempotencyKey)
 	if len(name) > 191 {
 		return name[:191]

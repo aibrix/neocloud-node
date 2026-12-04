@@ -319,8 +319,8 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		}
 		fallbackAdapters[name] = fallback
 	}
-	placementSetup, err := newPlacementPlannerSetup(options, fallbackOrder,
-		placementProviderAdapters(options.Provider, adapter, fallbackAdapters))
+	adapters := configuredProviderAdapters(options.Provider, adapter, fallbackAdapters)
+	placementSetup, err := newPlacementPlannerSetup(options, fallbackOrder, adapters)
 	if err != nil {
 		return nil, err
 	}
@@ -329,9 +329,6 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		placementSetup.Planner = planner
 	}
 	startCatalogRefresher(ctx, options, placementSetup.Refresher)
-	if err := startOrphanSweeper(ctx, store, adapter, options); err != nil {
-		return nil, err
-	}
 	if _, _, err := startRunnerCallbackServer(ctx, options.RunnerCallbackListenAddr, options.RunnerCallbackSecret, store); err != nil {
 		return nil, err
 	}
@@ -380,29 +377,32 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		)
 	}
 
-	factory := vk.NewProviderFunc(providerConfig)
-	if len(credentials.providers) == 0 {
-		return nodeutil.NewNode(options.NodeName, factory, nodeOptions...)
-	}
+	baseProviderFactory := vk.NewProviderFunc(providerConfig)
+	providerFactory := baseProviderFactory
 	var credentialNodeProvider *credentialNode
-	dynamicFactory := func(config nodeutil.ProviderConfig) (nodeutil.Provider, node.NodeProvider, error) {
-		provider, _, err := factory(config)
-		if err != nil {
-			return nil, nil, err
-		}
-		credentialNodeProvider = newCredentialNode(config.Node, func() bool {
-			if source := credentials.providers[options.Provider]; source != nil {
-				return source.available()
+	if len(credentials.providers) > 0 {
+		providerFactory = func(config nodeutil.ProviderConfig) (nodeutil.Provider, node.NodeProvider, error) {
+			provider, _, err := baseProviderFactory(config)
+			if err != nil {
+				return nil, nil, err
 			}
-			return !missingCredential(options, options.Provider)
-		})
-		return provider, credentialNodeProvider, nil
+			credentialNodeProvider = newCredentialNode(config.Node, func() bool {
+				if source := credentials.providers[options.Provider]; source != nil {
+					return source.available()
+				}
+				return !missingCredential(options, options.Provider)
+			})
+			return provider, credentialNodeProvider, nil
+		}
 	}
-	result, err := nodeutil.NewNode(options.NodeName, dynamicFactory, nodeOptions...)
+	result, err := nodeutil.NewNode(options.NodeName, providerFactory, nodeOptions...)
 	if err != nil {
 		return nil, err
 	}
-	go credentials.run(ctx, credentialNodeProvider.publish)
+	if credentialNodeProvider != nil {
+		go credentials.run(ctx, credentialNodeProvider.publish)
+	}
+	startOrphanSweepers(ctx, store, adapters, options)
 	return result, nil
 }
 
@@ -546,7 +546,7 @@ func newPlacementPlannerSetup(options Options, fallbackOrder []string, adapters 
 	return setup, nil
 }
 
-func placementProviderAdapters(primary string, primaryAdapter core.ProviderAdapter, fallbackAdapters map[string]core.ProviderAdapter) map[string]core.ProviderAdapter {
+func configuredProviderAdapters(primary string, primaryAdapter core.ProviderAdapter, fallbackAdapters map[string]core.ProviderAdapter) map[string]core.ProviderAdapter {
 	adapters := make(map[string]core.ProviderAdapter, len(fallbackAdapters)+1)
 	if primaryAdapter != nil {
 		adapters[primary] = primaryAdapter
@@ -914,22 +914,23 @@ func startRunnerCallbackServer(ctx context.Context, listenAddr string, callbackS
 	return listener.Addr().String(), server.Shutdown, nil
 }
 
-func startOrphanSweeper(ctx context.Context, store core.BindingStore, adapter core.ProviderAdapter, options Options) error {
+func startOrphanSweepers(ctx context.Context, store core.BindingStore, adapters map[string]core.ProviderAdapter, options Options) {
 	if options.OrphanSweeperInterval <= 0 {
-		return nil
+		return
 	}
-	cleaner, ok := adapter.(core.RemoteResourceCleaner)
-	if !ok {
-		return fmt.Errorf("orphan sweeper requires provider %q to support remote resource listing", options.Provider)
+	for providerName, adapter := range adapters {
+		cleaner, ok := adapter.(core.RemoteResourceCleaner)
+		if !ok {
+			log.Printf("neocloud-node orphan sweeper skipped: provider=%s remote resource listing unsupported", providerName)
+			continue
+		}
+		go runOrphanSweeper(ctx, options.OrphanSweeperInterval, core.OrphanSweeper{
+			Store:        store,
+			ProviderName: providerName,
+			Provider:     cleaner,
+			DryRun:       options.OrphanSweeperDryRun,
+		})
 	}
-
-	sweeper := core.OrphanSweeper{
-		Store:    store,
-		Provider: cleaner,
-		DryRun:   options.OrphanSweeperDryRun,
-	}
-	go runOrphanSweeper(ctx, options.OrphanSweeperInterval, sweeper)
-	return nil
 }
 
 func runOrphanSweeper(ctx context.Context, interval time.Duration, sweeper core.OrphanSweeper) {
@@ -941,30 +942,43 @@ func runOrphanSweeper(ctx context.Context, interval time.Duration, sweeper core.
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			report, err := sweeper.Sweep(ctx)
-			logOrphanSweepReport(report, sweeper.DryRun, err)
+			report, err := sweepOrphans(ctx, sweeper)
+			if ctx.Err() == nil {
+				logOrphanSweepReport(sweeper.ProviderName, report, sweeper.DryRun, err)
+			}
 		}
 	}
 }
 
-func logOrphanSweepReport(report core.OrphanSweepReport, dryRun bool, err error) {
-	if err != nil {
-		log.Printf("neocloud-node orphan sweeper failed: dryRun=%t remote=%d activeBindings=%d orphans=%d deleted=%d deleteErrors=%d error=%v",
-			dryRun,
-			report.ObservedRemoteResources,
-			report.ActiveBindings,
-			len(report.Orphans),
-			len(report.Deleted),
-			len(report.DeleteErrors),
-			err)
-		return
+func sweepOrphans(ctx context.Context, sweeper core.OrphanSweeper) (core.OrphanSweepReport, error) {
+	if reloadable, ok := sweeper.Provider.(interface {
+		orphanCleaner() (core.RemoteResourceCleaner, error)
+	}); ok {
+		cleaner, err := reloadable.orphanCleaner()
+		if err != nil {
+			return core.OrphanSweepReport{}, err
+		}
+		sweeper.Provider = cleaner
 	}
-	log.Printf("neocloud-node orphan sweeper completed: dryRun=%t remote=%d activeBindings=%d orphans=%d deleted=%d",
+	return sweeper.Sweep(ctx)
+}
+
+func logOrphanSweepReport(providerName string, report core.OrphanSweepReport, dryRun bool, err error) {
+	outcome := "completed"
+	if err != nil {
+		outcome = "failed"
+	}
+	log.Printf("neocloud-node orphan sweeper %s: provider=%s dryRun=%t remote=%d activeBindings=%d deferred=%d orphans=%d deleted=%d deleteErrors=%d error=%v",
+		outcome,
+		providerName,
 		dryRun,
 		report.ObservedRemoteResources,
 		report.ActiveBindings,
+		report.Deferred,
 		len(report.Orphans),
-		len(report.Deleted))
+		len(report.Deleted),
+		len(report.DeleteErrors),
+		err)
 }
 
 func validateOptions(options Options) error {
