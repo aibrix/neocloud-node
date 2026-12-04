@@ -651,6 +651,55 @@ func TestNewNodeStartsOrphanSweeperForRunPodCleaner(t *testing.T) {
 	}
 }
 
+func TestNewNodeSweepsFallbackWhilePrimaryListIsBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	primaryListed := make(chan struct{}, 1)
+	fallbackListed := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pods":
+			select {
+			case primaryListed <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			http.Error(w, "primary unavailable", http.StatusServiceUnavailable)
+		case "/instances":
+			select {
+			case fallbackListed <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer func() {
+		cancel()
+		server.Close()
+	}()
+
+	options, err := ParseOptions([]string{
+		"--provider=runpod", "--fallback-providers=lambda", "--binding-store=memory",
+		"--runpod-base-url=" + server.URL, "--lambda-base-url=" + server.URL,
+		"--orphan-sweeper-interval=10ms",
+	}, mapEnv(map[string]string{"RUNPOD_API_KEY": "test-key", "LAMBDA_API_KEY": "test-key"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewNode(ctx, options, kubefake.NewSimpleClientset(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range []<-chan struct{}{primaryListed, fallbackListed} {
+		select {
+		case <-listed:
+		case <-ctx.Done():
+			t.Fatal("expected independent listings for the primary and fallback providers")
+		}
+	}
+}
+
 func TestRunnerStatusHandlerUpdatesBinding(t *testing.T) {
 	ctx := context.Background()
 	store := core.NewMemoryBindingStore()

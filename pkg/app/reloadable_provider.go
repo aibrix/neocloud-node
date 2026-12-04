@@ -157,6 +157,48 @@ func (p *reloadableProvider) ListRemoteResources(ctx context.Context) ([]core.Re
 	return remotes, p.credentials.finish(v, "list", err)
 }
 
+func (p *reloadableProvider) orphanCleaner() (core.RemoteResourceCleaner, error) {
+	v, err := p.credentials.acquire("list")
+	if err != nil {
+		return nil, err
+	}
+	cleaner, ok := v.client.(core.RemoteResourceCleaner)
+	if !ok {
+		return nil, errors.New("provider does not support remote resource listing")
+	}
+	return credentialOrphanCleaner{p.credentials, v, cleaner}, nil
+}
+
+// A sweep may only delete from the account it listed.
+type credentialOrphanCleaner struct {
+	credentials *credentialProvider
+	version     *credentialVersion
+	cleaner     core.RemoteResourceCleaner
+}
+
+func (c credentialOrphanCleaner) ListRemoteResources(ctx context.Context) ([]core.RemoteResource, error) {
+	remotes, err := c.cleaner.ListRemoteResources(ctx)
+	return remotes, c.credentials.finish(c.version, "list", err)
+}
+
+func (c credentialOrphanCleaner) Delete(ctx context.Context, id string) error {
+	v, err := c.credentials.acquire("delete")
+	if err != nil {
+		return err
+	}
+	if v != c.version {
+		return &core.ProviderError{Class: core.ErrorClassTransient, Message: "provider credentials changed during orphan sweep; retry"}
+	}
+	return c.credentials.finish(v, "delete", c.cleaner.Delete(ctx, id))
+}
+
+func (c credentialOrphanCleaner) ManagedResourceName(key string) string {
+	if namer, ok := c.cleaner.(core.ManagedResourceNamer); ok {
+		return namer.ManagedResourceName(key)
+	}
+	return core.ManagedExternalName(key)
+}
+
 func (p *reloadableBatch) ListRemoteStatuses(ctx context.Context) ([]core.RemoteResource, error) {
 	// Discard observations from a retired credential version.
 	v, err := p.credentials.acquire("list")
