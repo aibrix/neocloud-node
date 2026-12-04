@@ -85,7 +85,7 @@ func NewClient(config Config) *Client {
 }
 
 func (c *Client) Create(ctx context.Context, idempotencyKey string, request core.WorkloadRequest) (core.RemoteResource, error) {
-	name := externalName(idempotencyKey)
+	name := c.ManagedResourceName(idempotencyKey)
 	if existing, err := c.FindByExternalName(ctx, name); err == nil {
 		existing.IdempotencyKey = idempotencyKey
 		existing.Request = request
@@ -941,16 +941,12 @@ func normalizedGPUNames(raw string) []string {
 	return out
 }
 
-func externalName(idempotencyKey string) string {
+func (c *Client) ManagedResourceName(idempotencyKey string) string {
 	name := core.ManagedExternalName(idempotencyKey)
 	if len(name) > maximumExternalNameLength {
 		return name[:maximumExternalNameLength]
 	}
 	return name
-}
-
-func (c *Client) ManagedResourceName(idempotencyKey string) string {
-	return externalName(idempotencyKey)
 }
 
 func providerHint(request core.WorkloadRequest, key string) string {

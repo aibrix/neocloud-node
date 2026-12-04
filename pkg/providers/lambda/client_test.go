@@ -136,8 +136,9 @@ func TestExternalNameKeepsLongNamespaceWorkloadsDistinct(t *testing.T) {
 	t.Parallel()
 
 	namespace := strings.Repeat("a", 55)
-	first := externalName(namespace + "/11111111-1111-1111-1111-111111111111")
-	second := externalName(namespace + "/22222222-2222-2222-2222-222222222222")
+	client := NewClient(Config{})
+	first := client.ManagedResourceName(namespace + "/11111111-1111-1111-1111-111111111111")
+	second := client.ManagedResourceName(namespace + "/22222222-2222-2222-2222-222222222222")
 	if len(first) > 63 || len(second) > 63 {
 		t.Fatalf("external names exceed Lambda hostname limit: %q and %q", first, second)
 	}

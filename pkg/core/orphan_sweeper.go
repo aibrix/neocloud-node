@@ -25,7 +25,7 @@ type OrphanSweeper struct {
 	Store    BindingStore
 	Provider RemoteResourceCleaner
 	DryRun   bool
-	// ProviderName scopes binding matches. An empty name keeps single-provider matching.
+	// ProviderName scopes binding matches when the store serves multiple providers.
 	ProviderName string
 }
 
@@ -72,45 +72,45 @@ func (s OrphanSweeper) Sweep(ctx context.Context) (OrphanSweepReport, error) {
 		return report, fmt.Errorf("list bindings: %w", err)
 	}
 
-	resourceName := ManagedExternalName
+	externalNameFor := ManagedExternalName
 	if namer, ok := s.Provider.(ManagedResourceNamer); ok {
-		resourceName = namer.ManagedResourceName
+		externalNameFor = namer.ManagedResourceName
 	}
-	liveRemoteIDs := make(map[string]struct{})
-	unplacedRemoteIDs := make(map[string]struct{})
-	unresolvedKeys := make(map[string]struct{})
-	unresolvedNames := make(map[string]struct{})
+	boundRemoteIDs := make(map[string]bool)
+	unplacedRemoteIDs := make(map[string]bool)
+	unresolvedWorkloadKeys := make(map[string]bool)
+	unresolvedExternalNames := make(map[string]bool)
 	for _, binding := range bindings {
 		if binding.Phase == BindingDeleted {
 			continue
 		}
 		switch {
-		case binding.RemoteID == "" && binding.WorkloadUID != "":
+		case binding.RemoteID == "":
+			if binding.WorkloadUID == "" {
+				continue
+			}
 			// A create can already be visible remotely while its binding is
 			// unresolved. Any configured provider could be the fallback.
-			key := idempotencyKey(binding)
-			unresolvedKeys[key] = struct{}{}
-			unresolvedNames[resourceName(key)] = struct{}{}
-		case binding.RemoteID != "" && (s.ProviderName == "" || binding.Placement.Provider == s.ProviderName):
-			liveRemoteIDs[binding.RemoteID] = struct{}{}
-		case binding.RemoteID != "" && binding.Placement.Provider == "":
-			unplacedRemoteIDs[binding.RemoteID] = struct{}{}
+			workloadKey := idempotencyKey(binding)
+			unresolvedWorkloadKeys[workloadKey] = true
+			unresolvedExternalNames[externalNameFor(workloadKey)] = true
+		case s.ProviderName == "" || binding.Placement.Provider == s.ProviderName:
+			boundRemoteIDs[binding.RemoteID] = true
+		case binding.Placement.Provider == "":
+			unplacedRemoteIDs[binding.RemoteID] = true
 		}
 	}
 
-	report.ActiveBindings = len(liveRemoteIDs)
+	report.ActiveBindings = len(boundRemoteIDs)
 	var joined error
 	for _, remote := range remotes {
 		if remote.ID == "" || remote.Phase == RemoteDeleted || !isManagedRemote(remote) {
 			continue
 		}
-		if _, ok := liveRemoteIDs[remote.ID]; ok {
+		if boundRemoteIDs[remote.ID] {
 			continue
 		}
-		_, ambiguousID := unplacedRemoteIDs[remote.ID]
-		_, unresolvedKey := unresolvedKeys[remote.IdempotencyKey]
-		_, unresolvedName := unresolvedNames[remote.ExternalName]
-		if ambiguousID || unresolvedKey || unresolvedName {
+		if unplacedRemoteIDs[remote.ID] || unresolvedWorkloadKeys[remote.IdempotencyKey] || unresolvedExternalNames[remote.ExternalName] {
 			report.Deferred++
 			continue
 		}

@@ -158,15 +158,15 @@ func (p *reloadableProvider) ListRemoteResources(ctx context.Context) ([]core.Re
 }
 
 func (p *reloadableProvider) orphanCleaner() (core.RemoteResourceCleaner, error) {
-	v, err := p.credentials.acquire("list")
+	version, err := p.credentials.acquire("list")
 	if err != nil {
 		return nil, err
 	}
-	cleaner, ok := v.client.(core.RemoteResourceCleaner)
+	cleaner, ok := version.client.(core.RemoteResourceCleaner)
 	if !ok {
 		return nil, errors.New("provider does not support remote resource listing")
 	}
-	return credentialOrphanCleaner{p.credentials, v, cleaner}, nil
+	return credentialOrphanCleaner{credentials: p.credentials, version: version, cleaner: cleaner}, nil
 }
 
 // A sweep may only delete from the account it listed.
@@ -181,22 +181,22 @@ func (c credentialOrphanCleaner) ListRemoteResources(ctx context.Context) ([]cor
 	return remotes, c.credentials.finish(c.version, "list", err)
 }
 
-func (c credentialOrphanCleaner) Delete(ctx context.Context, id string) error {
-	v, err := c.credentials.acquire("delete")
+func (c credentialOrphanCleaner) Delete(ctx context.Context, remoteID string) error {
+	currentVersion, err := c.credentials.acquire("delete")
 	if err != nil {
 		return err
 	}
-	if v != c.version {
+	if currentVersion != c.version {
 		return &core.ProviderError{Class: core.ErrorClassTransient, Message: "provider credentials changed during orphan sweep; retry"}
 	}
-	return c.credentials.finish(v, "delete", c.cleaner.Delete(ctx, id))
+	return c.credentials.finish(c.version, "delete", c.cleaner.Delete(ctx, remoteID))
 }
 
-func (c credentialOrphanCleaner) ManagedResourceName(key string) string {
+func (c credentialOrphanCleaner) ManagedResourceName(idempotencyKey string) string {
 	if namer, ok := c.cleaner.(core.ManagedResourceNamer); ok {
-		return namer.ManagedResourceName(key)
+		return namer.ManagedResourceName(idempotencyKey)
 	}
-	return core.ManagedExternalName(key)
+	return core.ManagedExternalName(idempotencyKey)
 }
 
 func (p *reloadableBatch) ListRemoteStatuses(ctx context.Context) ([]core.RemoteResource, error) {

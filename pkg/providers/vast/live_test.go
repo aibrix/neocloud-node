@@ -29,7 +29,7 @@ func TestLiveVastLifecycle(t *testing.T) {
 		OfferLimit:         liveIntEnv(t, "VAST_E2E_OFFER_LIMIT", 100),
 	})
 	idempotencyKey := "e2e/vast-go-" + strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
-	externalName := externalName(idempotencyKey)
+	externalName := client.ManagedResourceName(idempotencyKey)
 	request := core.WorkloadRequest{
 		Image:      liveStringEnv("VAST_E2E_IMAGE", "python:3.12-slim"),
 		Command:    []string{"/bin/sh", "-lc"},

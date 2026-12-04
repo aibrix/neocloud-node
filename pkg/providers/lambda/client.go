@@ -69,7 +69,7 @@ func NewClient(config Config) *Client {
 }
 
 func (c *Client) Create(ctx context.Context, idempotencyKey string, request core.WorkloadRequest) (core.RemoteResource, error) {
-	name := externalName(idempotencyKey)
+	name := c.ManagedResourceName(idempotencyKey)
 	payload, err := c.launchPayload(idempotencyKey, name, request)
 	if err != nil {
 		return core.RemoteResource{}, err
@@ -533,7 +533,7 @@ func classifyHTTPStatus(statusCode int, body string) core.ErrorClass {
 	}
 }
 
-func externalName(idempotencyKey string) string {
+func (c *Client) ManagedResourceName(idempotencyKey string) string {
 	const maxHostnameLength = 63
 	name := core.ManagedExternalName(idempotencyKey)
 	if len(name) > maxHostnameLength {
@@ -543,10 +543,6 @@ func externalName(idempotencyKey string) string {
 		return strings.TrimRight(name[:maxHostnameLength-len(suffix)], "-") + suffix
 	}
 	return name
-}
-
-func (c *Client) ManagedResourceName(idempotencyKey string) string {
-	return externalName(idempotencyKey)
 }
 
 func sanitizeMountName(value string) string {
