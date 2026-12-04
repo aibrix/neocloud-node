@@ -410,6 +410,10 @@ func externalName(idempotencyKey string) string {
 	return name
 }
 
+func (c *Client) ManagedResourceName(idempotencyKey string) string {
+	return externalName(idempotencyKey)
+}
+
 func runpodPorts(ports []core.Port) []string {
 	if len(ports) == 0 {
 		return nil

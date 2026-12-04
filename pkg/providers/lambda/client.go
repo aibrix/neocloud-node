@@ -545,6 +545,10 @@ func externalName(idempotencyKey string) string {
 	return name
 }
 
+func (c *Client) ManagedResourceName(idempotencyKey string) string {
+	return externalName(idempotencyKey)
+}
+
 func sanitizeMountName(value string) string {
 	value = strings.ToLower(value)
 	replacer := strings.NewReplacer("/", "-", "_", "-", ".", "-", ":", "-")

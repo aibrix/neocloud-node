@@ -949,6 +949,10 @@ func externalName(idempotencyKey string) string {
 	return name
 }
 
+func (c *Client) ManagedResourceName(idempotencyKey string) string {
+	return externalName(idempotencyKey)
+}
+
 func providerHint(request core.WorkloadRequest, key string) string {
 	if len(request.ProviderHints) == 0 {
 		return ""
