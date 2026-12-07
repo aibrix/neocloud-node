@@ -41,6 +41,34 @@ func TestReloadableErrorDoesNotExposeEncodedCredential(t *testing.T) {
 	}
 }
 
+func TestOrphanSweepDefersDeletionAfterCredentialChange(t *testing.T) {
+	var p *credentialProvider
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/pods" || r.Header.Get("Authorization") != "Bearer test-old" {
+			t.Errorf("unexpected %s %s during credential rotation", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		p.update("test-new", "")
+		fmt.Fprint(w, `{"pods":[{"id":"orphan","name":"neocloud-node-default-orphan","status":"RUNNING"}],"pagination":{"hasNextPage":false}}`)
+	}))
+	defer server.Close()
+	p = newCredentialProvider(ProviderRunPod, func(key string) core.ProviderAdapter {
+		return runpod.NewClient(runpod.Config{BaseURL: server.URL, APIKey: key})
+	})
+	p.update("test-old", "")
+	adapter := wrapCredentialProvider(p)
+	report, err := sweepOrphans(context.Background(), core.OrphanSweeper{
+		Store:        core.NewMemoryBindingStore(),
+		ProviderName: ProviderRunPod,
+		Provider:     adapter.(core.RemoteResourceCleaner),
+	})
+	if err == nil || len(report.Orphans) != 1 || len(report.DeleteErrors) != 1 || len(report.Deleted) != 0 ||
+		core.ClassifyError(report.DeleteErrors[0].Err) != core.ErrorClassTransient {
+		t.Fatalf("report = %+v, error = %v, want the orphan left for a later sweep", report, err)
+	}
+}
+
 func TestReloadableCreatePinsCredentialsDuringRecovery(t *testing.T) {
 	var p *credentialProvider
 	var creates, lists atomic.Int32

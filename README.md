@@ -83,6 +83,13 @@ kubectl get cloudpodbindings \
 Confirm the binding and RunPod instance are deleted before stopping the
 controller. Keep the Helm release for subsequent workloads.
 
+Set `--orphan-sweeper-interval` to enable periodic cleanup checks across the
+primary and fallback providers. The sweeper reports results per provider and
+runs in dry-run mode by default. Before setting `--orphan-sweeper-dry-run=false`,
+use provider credentials scoped to the resources managed by this cluster's
+binding store. Resources from another cluster sharing the same provider account
+can otherwise appear orphaned.
+
 ## Provider Compatibility
 
 ✅ Supported ⚠️ Partial ❌ Not supported
