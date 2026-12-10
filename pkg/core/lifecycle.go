@@ -133,6 +133,7 @@ func (s *LifecycleService) EnsureCreatedWithFallbackObserver(ctx context.Context
 	recordCandidateCost(&binding, candidate)
 	recordRemoteCost(&binding, remote)
 	recordRemoteEndpoints(&binding, remote)
+	recordStartedAt(&binding, s.now())
 	if err := s.persistBinding(ctx, &binding); err != nil {
 		return Binding{}, err
 	}
@@ -250,6 +251,7 @@ func (s *LifecycleService) syncStatus(ctx context.Context, namespace string, wor
 	}
 
 	binding.Phase = bindingPhaseFromRemote(remote.Phase)
+	recordStartedAt(&binding, s.now())
 	recordRemoteFailure(&binding, remote)
 	recordRemoteCost(&binding, remote)
 	recordRemoteEndpoints(&binding, remote)
@@ -433,6 +435,7 @@ func RecordRunnerStatus(ctx context.Context, store BindingStore, namespace strin
 	case RunnerPhaseRunning:
 		binding.Phase = BindingRunning
 		binding.LastError = ""
+		recordStartedAt(&binding, time.Now())
 		SetCondition(&binding, BindingCondition{
 			Type:    ConditionReady,
 			Status:  ConditionTrue,
@@ -630,6 +633,20 @@ func conditionTypeForErrorClass(class ErrorClass) ConditionType {
 	default:
 		return ConditionProviderError
 	}
+}
+
+// recordStartedAt notes when a binding was first observed with a running
+// remote. Providers may return a pending remote on create, so the create path,
+// status sync, and runner callbacks all call this; the first running
+// observation wins and later ones leave the instant alone.
+func recordStartedAt(binding *Binding, now time.Time) {
+	if binding == nil || !binding.StartedAt.IsZero() {
+		return
+	}
+	if binding.RemoteID == "" || binding.Phase != BindingRunning {
+		return
+	}
+	binding.StartedAt = now.UTC()
 }
 
 func recordRemoteCost(binding *Binding, remote RemoteResource) {

@@ -138,6 +138,9 @@ type Binding struct {
 	Attempts        []Attempt
 	Conditions      []BindingCondition
 	Endpoints       []Endpoint
+	// StartedAt is when the remote workload was first observed running.
+	// It is set once and never reset on restarts.
+	StartedAt time.Time
 	// ContainerUptime is the container uptime the provider last reported.
 	// RestartCount counts container restarts observed by the provider.
 	ContainerUptime time.Duration

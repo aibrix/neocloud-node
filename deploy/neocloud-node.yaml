@@ -144,6 +144,11 @@ spec:
               restartCount:
                 description: Container restarts performed in place by the provider.
                 type: integer
+              startedAt:
+                description: When the remote workload was first observed running.
+                  Set once and never reset on restarts.
+                format: date-time
+                type: string
               workloadUID:
                 type: string
             type: object

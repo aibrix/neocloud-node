@@ -50,6 +50,9 @@ func TestCreateOrGetCreatesCloudPodBinding(t *testing.T) {
 	if !hasString(object.GetFinalizers(), CloudPodBindingFinalizer) {
 		t.Fatalf("finalizers = %#v, want %s", object.GetFinalizers(), CloudPodBindingFinalizer)
 	}
+	if _, ok := asMap(object.Object["status"])["startedAt"]; ok {
+		t.Fatal("unset start was written as an empty date-time")
+	}
 
 	roundTrip, err := store.GetByWorkloadUID(ctx, binding.Namespace, binding.WorkloadUID)
 	if err != nil {
@@ -130,6 +133,7 @@ func TestUpdatePersistsRemoteStatus(t *testing.T) {
 	}
 	binding.ContainerUptime = 90 * time.Second
 	binding.RestartCount = 2
+	binding.StartedAt = time.Date(2026, 6, 6, 8, 1, 0, 0, time.UTC)
 	binding.Endpoints = []core.Endpoint{
 		{ContainerPort: 8000, Protocol: "TCP", Host: "203.0.113.10", Port: 40123},
 	}
@@ -163,6 +167,9 @@ func TestUpdatePersistsRemoteStatus(t *testing.T) {
 	}
 	if got.ContainerUptime != binding.ContainerUptime || got.RestartCount != 2 {
 		t.Fatalf("container restart state = %s/%d, want %s/2", got.ContainerUptime, got.RestartCount, binding.ContainerUptime)
+	}
+	if !got.StartedAt.Equal(binding.StartedAt) {
+		t.Fatalf("started at = %s, want %s", got.StartedAt, binding.StartedAt)
 	}
 	if !reflect.DeepEqual(got.Endpoints, binding.Endpoints) {
 		t.Fatalf("endpoints = %#v, want %#v", got.Endpoints, binding.Endpoints)
