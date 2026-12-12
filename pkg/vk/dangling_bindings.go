@@ -40,6 +40,9 @@ func (p *Provider) deleteDanglingBindings(ctx context.Context) {
 			binding.Namespace, binding.Name, binding.WorkloadUID, binding.RemoteID)
 		if err := p.lifecycle.EnsureDeleted(ctx, binding.Namespace, binding.WorkloadUID); err != nil {
 			log.Printf("neocloud-node dangling binding %s/%s: %v", binding.Namespace, binding.Name, err)
+			continue
 		}
+		// A create retry of the gone Pod would otherwise create the binding again.
+		p.forgetPod(podKey(binding.Namespace, binding.Name), binding.WorkloadUID)
 	}
 }

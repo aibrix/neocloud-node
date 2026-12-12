@@ -49,6 +49,20 @@ Unsupported fields must fail with a stable `UnsupportedSpecError` code and field
 | readiness probe port that is not a declared container port | `UnsupportedReadinessProbe` | `spec.containers[0].readinessProbe.<handler>.port` |
 | `spec.containers[0].securityContext.privileged: true` | `UnsupportedPrivilegedContainer` | `spec.containers[0].securityContext.privileged` |
 
+## Missing Capacity
+
+When every provider candidate refuses to create the remote workload because
+it has no capacity or limits the request rate, the Pod stays `Pending`. Its container waits with the error
+class as the reason (for example `Capacity`) and the provider message, and a
+Warning event is recorded for each attempt. The controller tries the whole
+placement again, fallback providers included, after 15 s, then doubling up to
+every 5 min. Once `--create-retry-window` (`GPU_BURST_CREATE_RETRY_WINDOW`,
+default `30m`) has passed since the first attempt, the next failure fails the
+Pod. `0` fails it at once, as do authentication, quota and unsupported-spec
+errors. Timeouts and transient errors also fail it at once: the remote
+workload may have been created, and another create could duplicate it. Retries run on the status sync, so `--status-sync-interval=0` also
+fails the Pod at once.
+
 ## Restart Semantics
 
 The controller never recreates a remote workload in place. What happens when

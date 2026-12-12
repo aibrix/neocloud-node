@@ -14,6 +14,7 @@ type LifecycleService struct {
 	// Bounded lock stripes serialize remote operations for each binding locally.
 	locks                [64]sync.Mutex
 	terminalCleanupDelay time.Duration
+	createRetryWindow    time.Duration
 	onRemoteCleanup      func(Binding)
 	now                  func() time.Time
 	store                BindingStore
@@ -48,6 +49,29 @@ func NewLifecycleService(store BindingStore, provider ProviderAdapter, options .
 		option(service)
 	}
 	return service
+}
+
+// WithCreateRetryWindow keeps a binding Pending after a create fails because
+// the provider has no capacity or limits the request rate, until the
+// window has passed since its first attempt. Zero fails the binding at once.
+func WithCreateRetryWindow(window time.Duration) LifecycleOption {
+	return func(service *LifecycleService) {
+		service.createRetryWindow = window
+	}
+}
+
+// createCanWait reports a create the provider refused without creating
+// anything, so that trying again cannot duplicate a remote. A timeout or a
+// transient error may follow a create that succeeded, so it does not wait.
+func createCanWait(err error) bool {
+	class := ClassifyError(err)
+	return class == ErrorClassCapacity || class == ErrorClassRateLimited
+}
+
+// CreateRetryPending reports a binding whose create failed and is to be tried
+// again.
+func CreateRetryPending(binding Binding) bool {
+	return binding.Phase == BindingPending && binding.RemoteID == "" && !binding.Deleting && len(binding.Attempts) > 0
 }
 
 func WithLaunchGuard(guard LaunchGuard) LifecycleOption {
@@ -116,6 +140,9 @@ func (s *LifecycleService) EnsureCreatedWithFallbackObserver(ctx context.Context
 
 	remote, candidate, err := s.createWithFallback(ctx, &binding, onFallback)
 	if err != nil {
+		if s.createRetryWindow > 0 && createCanWait(err) && s.now().Sub(binding.Attempts[0].Timestamp) < s.createRetryWindow {
+			binding.Phase = BindingPending
+		}
 		_ = s.persistBinding(ctx, &binding)
 		return binding, err
 	}
@@ -144,14 +171,14 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 	var lastErr error
 	candidates, err := s.createCandidates(ctx, *binding)
 	if err != nil {
-		recordProviderFailure(binding, binding.Request.Provider, binding.Request.RegionHint, "PlacementFailed", err)
+		recordProviderFailure(binding, s.now(), binding.Request.Provider, binding.Request.RegionHint, "PlacementFailed", err)
 		return RemoteResource{}, CreateCandidate{Provider: binding.Request.Provider, Request: binding.Request}, err
 	}
 	// Resolved values are passed to the provider only; the binding keeps the
 	// references so that Secret values are never stored in its status.
 	env, err := ResolveEnv(ctx, s.envReader, binding.Namespace, binding.Request)
 	if err != nil {
-		recordProviderFailure(binding, binding.Request.Provider, binding.Request.RegionHint, "EnvResolutionFailed", err)
+		recordProviderFailure(binding, s.now(), binding.Request.Provider, binding.Request.RegionHint, "EnvResolutionFailed", err)
 		return RemoteResource{}, CreateCandidate{Provider: binding.Request.Provider, Request: binding.Request}, err
 	}
 	for index, candidate := range candidates {
@@ -163,7 +190,7 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 				Class:     ErrorClassUnsupportedSpec,
 				Message:   "provider adapter is not configured",
 			}
-			recordProviderFailure(binding, candidate.Provider, candidate.Request.RegionHint, "CreateFailed", lastErr)
+			recordProviderFailure(binding, s.now(), candidate.Provider, candidate.Request.RegionHint, "CreateFailed", lastErr)
 			return RemoteResource{}, candidate, lastErr
 		}
 		if index > 0 && onFallback != nil {
@@ -174,7 +201,7 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 			return remote, candidate, nil
 		}
 		lastErr = err
-		recordProviderFailure(binding, candidate.Provider, candidate.Request.RegionHint, "CreateFailed", err)
+		recordProviderFailure(binding, s.now(), candidate.Provider, candidate.Request.RegionHint, "CreateFailed", err)
 		if index == len(candidates)-1 || !AllowsFallback(err) {
 			return RemoteResource{}, candidate, err
 		}
@@ -502,7 +529,11 @@ func defaultString(value string, fallback string) string {
 	return fallback
 }
 
-func recordProviderFailure(binding *Binding, provider string, region string, reason string, err error) {
+// maxRecordedAttempts bounds the attempts kept on a binding whose create is
+// retried. The first attempt is kept: it starts the retry window.
+const maxRecordedAttempts = 10
+
+func recordProviderFailure(binding *Binding, now time.Time, provider string, region string, reason string, err error) {
 	if binding == nil {
 		return
 	}
@@ -517,8 +548,11 @@ func recordProviderFailure(binding *Binding, provider string, region string, rea
 		Message:         err.Error(),
 		Retryable:       IsRetryableClass(class),
 		FallbackAllowed: AllowsFallbackClass(class),
-		Timestamp:       time.Now().UTC(),
+		Timestamp:       now.UTC(),
 	})
+	if len(binding.Attempts) > maxRecordedAttempts {
+		binding.Attempts = append(binding.Attempts[:1], binding.Attempts[len(binding.Attempts)-maxRecordedAttempts+1:]...)
+	}
 	SetCondition(binding, BindingCondition{
 		Type:    conditionTypeForErrorClass(class),
 		Status:  ConditionTrue,
