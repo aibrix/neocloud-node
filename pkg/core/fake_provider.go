@@ -52,6 +52,9 @@ type RemoteResource struct {
 	// ContainerRestartPolicy is the restart policy the provider itself applies
 	// to the container, or empty when unknown.
 	ContainerRestartPolicy RestartPolicy
+	// ExitCode is the exit code of a container that has ended, or nil when
+	// unknown.
+	ExitCode *int
 }
 
 type ProviderAdapter interface {
@@ -237,6 +240,25 @@ func (p *FakeProvider) StopCount() int {
 	defer p.mu.RUnlock()
 
 	return p.stopCount
+}
+
+// SetExitCode ends the fake container with an exit code.
+func (p *FakeProvider) SetExitCode(remoteID string, code int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	remote, ok := p.byID[remoteID]
+	if !ok {
+		return ErrRemoteNotFound
+	}
+	remote.ExitCode = &code
+	remote.Phase, remote.StatusReason = RemoteSucceeded, "Completed"
+	if code != 0 {
+		remote.Phase, remote.StatusReason = RemoteFailed, "Error"
+	}
+	p.byID[remoteID] = remote
+	p.byKey[remote.IdempotencyKey] = remote
+	return nil
 }
 
 // SetContainerRestartPolicy changes the restart policy the fake provider applies.

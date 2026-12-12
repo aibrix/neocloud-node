@@ -148,6 +148,10 @@ type Binding struct {
 	Deleting        bool
 	LastError       string
 
+	// ExitCode is the exit code the provider reported for the ended
+	// container, or nil when unknown.
+	ExitCode *int
+
 	// NodeName is the virtual node whose controller created the binding.
 	// Bindings created before it was recorded leave it empty.
 	NodeName string

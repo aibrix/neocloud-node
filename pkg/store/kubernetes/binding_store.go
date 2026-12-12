@@ -270,6 +270,9 @@ func statusFromBinding(binding core.Binding) map[string]interface{} {
 	if startedAt := timeToString(binding.StartedAt); startedAt != "" {
 		status["startedAt"] = startedAt
 	}
+	if binding.ExitCode != nil {
+		status["exitCode"] = int64(*binding.ExitCode)
+	}
 	return status
 }
 
@@ -303,6 +306,7 @@ func bindingFromObject(object *unstructured.Unstructured) (core.Binding, error) 
 		Endpoints:       endpointsFromSlice(asSlice(status["endpoints"])),
 		StartedAt:       timeFromString(stringValue(status["startedAt"])),
 		ContainerUptime: time.Duration(intValue(status["containerUptimeSeconds"])) * time.Second,
+		ExitCode:        optionalInt(status["exitCode"]),
 		RestartCount:    intValue(status["restartCount"]),
 		Deleting:        boolValue(status["deleting"]),
 		LastError:       stringValue(status["lastError"]),
@@ -803,4 +807,13 @@ func removeString(values []string, remove string) []string {
 		}
 	}
 	return out
+}
+
+// optionalInt reads an integer that may be absent.
+func optionalInt(value any) *int {
+	if value == nil {
+		return nil
+	}
+	number := int(intValue(value))
+	return &number
 }
