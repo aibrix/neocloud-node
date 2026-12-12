@@ -28,6 +28,7 @@ const (
 	CloudPodBindingFinalizer = "cloud.aibrix.ai/finalizer"
 	LabelPodUID              = "cloud.aibrix.ai/pod-uid"
 	LabelPodName             = "cloud.aibrix.ai/pod-name"
+	AnnotationNodeName       = "cloud.aibrix.ai/node-name"
 )
 
 var CloudPodBindingsGVR = schema.GroupVersionResource{
@@ -221,7 +222,7 @@ func (s *BindingStore) resource(namespace string) dynamic.ResourceInterface {
 }
 
 func objectForBinding(binding core.Binding) *unstructured.Unstructured {
-	return &unstructured.Unstructured{
+	object := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": CloudPodBindingAPIVersion,
 			"kind":       CloudPodBindingKind,
@@ -241,6 +242,10 @@ func objectForBinding(binding core.Binding) *unstructured.Unstructured {
 			"status": statusFromBinding(binding),
 		},
 	}
+	if binding.NodeName != "" {
+		object.SetAnnotations(map[string]string{AnnotationNodeName: binding.NodeName})
+	}
+	return object
 }
 
 func statusFromBinding(binding core.Binding) map[string]interface{} {
@@ -287,6 +292,7 @@ func bindingFromObject(object *unstructured.Unstructured) (core.Binding, error) 
 		Namespace:       namespace,
 		Name:            name,
 		WorkloadUID:     workloadUID,
+		NodeName:        object.GetAnnotations()[AnnotationNodeName],
 		Request:         requestFromMap(asMap(status["request"])),
 		RemoteID:        stringValue(status["remoteID"]),
 		Phase:           core.BindingPhase(stringValue(status["phase"])),
