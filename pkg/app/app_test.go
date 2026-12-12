@@ -925,3 +925,39 @@ func TestTerminalCleanupOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateRetryWindowOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		env     string
+		want    time.Duration
+		invalid bool
+	}{
+		{name: "default", want: 30 * time.Minute},
+		{name: "environment", env: "5m", want: 5 * time.Minute},
+		{name: "flag disables waiting", args: []string{"--create-retry-window=0"}, env: "5m", want: 0},
+		{name: "negative", args: []string{"--create-retry-window=-1s"}, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options, err := ParseOptions(tc.args, func(key string) string {
+				if key == "GPU_BURST_CREATE_RETRY_WINDOW" {
+					return tc.env
+				}
+				return ""
+			})
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("negative window accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if options.CreateRetryWindow != tc.want {
+				t.Fatalf("window = %s, want %s", options.CreateRetryWindow, tc.want)
+			}
+		})
+	}
+}

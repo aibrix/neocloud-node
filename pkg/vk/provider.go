@@ -57,6 +57,9 @@ type Config struct {
 	StatusSyncContext    context.Context
 	StatusSyncInterval   time.Duration
 	TerminalCleanupDelay time.Duration
+	// CreateRetryWindow keeps a Pod Pending and retries its create while the
+	// provider has no capacity, up to this long. Zero fails the Pod at once.
+	CreateRetryWindow time.Duration
 }
 
 type Provider struct {
@@ -69,10 +72,11 @@ type Provider struct {
 	podClient   corev1client.PodsGetter
 	readiness   *readinessManager
 
-	mu           sync.RWMutex
-	pods         map[string]*corev1.Pod
-	statusEvents map[string]statusEvent
-	notifier     func(*corev1.Pod)
+	mu            sync.RWMutex
+	pods          map[string]*corev1.Pod
+	statusEvents  map[string]statusEvent
+	createRetries map[string]createRetry
+	notifier      func(*corev1.Pod)
 }
 
 var _ nodeutil.Provider = (*Provider)(nil)
@@ -95,7 +99,10 @@ func NewProvider(config Config) (*Provider, error) {
 		config.NodeName = defaultStatsNodeName
 	}
 
-	options := []core.LifecycleOption{core.WithTerminalCleanupDelay(config.TerminalCleanupDelay)}
+	options := []core.LifecycleOption{
+		core.WithTerminalCleanupDelay(config.TerminalCleanupDelay),
+		core.WithCreateRetryWindow(config.CreateRetryWindow),
+	}
 	if config.LaunchGuard != nil {
 		options = append(options, core.WithLaunchGuard(*config.LaunchGuard))
 	}
@@ -110,14 +117,15 @@ func NewProvider(config Config) (*Provider, error) {
 	}
 
 	provider := &Provider{
-		logReaders:   config.LogReaders,
-		transformer:  config.Transformer,
-		store:        config.Store,
-		nodeName:     config.NodeName,
-		recorder:     config.EventRecorder,
-		podClient:    config.PodClient,
-		pods:         make(map[string]*corev1.Pod),
-		statusEvents: make(map[string]statusEvent),
+		logReaders:    config.LogReaders,
+		transformer:   config.Transformer,
+		store:         config.Store,
+		nodeName:      config.NodeName,
+		recorder:      config.EventRecorder,
+		podClient:     config.PodClient,
+		pods:          make(map[string]*corev1.Pod),
+		statusEvents:  make(map[string]statusEvent),
+		createRetries: make(map[string]createRetry),
 	}
 	provider.lifecycle = core.NewLifecycleService(config.Store, config.Adapter, append(options,
 		core.WithRemoteCleanupObserver(func(binding core.Binding) {
@@ -193,6 +201,7 @@ func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 	p.mu.Lock()
 	delete(p.pods, key)
 	delete(p.statusEvents, key)
+	delete(p.createRetries, key)
 	p.mu.Unlock()
 	p.readiness.stop(key)
 
@@ -322,6 +331,7 @@ func (p *Provider) runStatusSync(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			p.retryCreates(ctx, time.Now())
 			p.syncCachedPods(ctx)
 			p.deleteDanglingBindings(ctx)
 		}
@@ -382,6 +392,7 @@ func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
 		cached := podWithErrorStatus(pod, core.ClassifyError(err), err.Error())
 		p.mu.Lock()
 		p.pods[podKey(cached.Namespace, cached.Name)] = cached.DeepCopy()
+		delete(p.createRetries, podKey(cached.Namespace, cached.Name))
 		p.mu.Unlock()
 		p.notify(cached)
 		p.recordPodEvent(cached, corev1.EventTypeWarning, string(core.ClassifyError(err)), err.Error())
@@ -407,6 +418,19 @@ func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
 			message = err.Error()
 		}
 		p.recordPodEvent(cached, corev1.EventTypeWarning, reason, message)
+		if core.CreateRetryPending(binding) {
+			// Returning the error would make Virtual Kubelet fail a Never Pod.
+			p.scheduleCreateRetry(podKey(cached.Namespace, cached.Name), time.Now())
+			return nil
+		}
+		if binding.Phase == core.BindingFailed {
+			p.mu.Lock()
+			delete(p.createRetries, podKey(cached.Namespace, cached.Name))
+			p.mu.Unlock()
+		} else if p.hasCreateRetry(podKey(cached.Namespace, cached.Name)) {
+			// For example the binding store failed: keep trying.
+			p.scheduleCreateRetry(podKey(cached.Namespace, cached.Name), time.Now())
+		}
 		return normalizeProviderError(err)
 	}
 
@@ -414,6 +438,7 @@ func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
 	p.publishEndpoints(ctx, cached, binding)
 	p.mu.Lock()
 	p.pods[podKey(cached.Namespace, cached.Name)] = cached.DeepCopy()
+	delete(p.createRetries, podKey(cached.Namespace, cached.Name))
 	p.mu.Unlock()
 
 	p.notify(cached)

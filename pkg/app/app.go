@@ -117,6 +117,7 @@ type Options struct {
 
 	StatusSyncInterval   time.Duration
 	TerminalCleanupDelay time.Duration
+	CreateRetryWindow    time.Duration
 
 	PlacementOffers          string
 	PlacementOfferTTL        time.Duration
@@ -184,6 +185,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 		OrphanSweeperInterval: durationEnv(getenv, "GPU_BURST_ORPHAN_SWEEPER_INTERVAL", 0),
 		OrphanSweeperDryRun:   boolEnv(getenv, "GPU_BURST_ORPHAN_SWEEPER_DRY_RUN", true),
 		TerminalCleanupDelay:  durationEnv(getenv, "GPU_BURST_TERMINAL_CLEANUP_DELAY", 0),
+		CreateRetryWindow:     durationEnv(getenv, "GPU_BURST_CREATE_RETRY_WINDOW", 30*time.Minute),
 		StatusSyncInterval:    durationEnv(getenv, "GPU_BURST_STATUS_SYNC_INTERVAL", 15*time.Second),
 
 		PlacementOffers:          envOr(getenv, "GPU_BURST_PLACEMENT_OFFERS", ""),
@@ -250,6 +252,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	fs.DurationVar(&options.OrphanSweeperInterval, "orphan-sweeper-interval", options.OrphanSweeperInterval, "periodic orphan sweeper interval; 0 disables it")
 	fs.BoolVar(&options.OrphanSweeperDryRun, "orphan-sweeper-dry-run", options.OrphanSweeperDryRun, "report orphaned provider resources without deleting them")
 	fs.DurationVar(&options.TerminalCleanupDelay, "terminal-cleanup-delay", options.TerminalCleanupDelay, "delete remote resources after a terminal binding has aged this long; 0 disables cleanup")
+	fs.DurationVar(&options.CreateRetryWindow, "create-retry-window", options.CreateRetryWindow, "keep a Pod Pending and retry its create while the provider has no capacity, up to this long; 0 fails it at once. Retries run on the status sync")
 	fs.DurationVar(&options.StatusSyncInterval, "status-sync-interval", options.StatusSyncInterval, "periodic remote status sync interval; 0 disables it")
 	fs.StringVar(&options.PlacementOffers, "placement-offers", options.PlacementOffers, "semicolon-separated bootstrap placement offers as key=value CSV records")
 	fs.DurationVar(&options.PlacementOfferTTL, "placement-offer-ttl", options.PlacementOfferTTL, "TTL for bootstrap placement offers")
@@ -349,6 +352,10 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		StatusSyncContext:    ctx,
 		StatusSyncInterval:   options.StatusSyncInterval,
 		TerminalCleanupDelay: options.TerminalCleanupDelay,
+	}
+	if options.StatusSyncInterval > 0 {
+		// Retries run on the status sync; without it a Pod would wait forever.
+		providerConfig.CreateRetryWindow = options.CreateRetryWindow
 	}
 
 	nodeOptions := []nodeutil.NodeOpt{
@@ -992,6 +999,9 @@ func validateOptions(options Options) error {
 	}
 	if options.TerminalCleanupDelay < 0 {
 		return errors.New("terminal cleanup delay cannot be negative")
+	}
+	if options.CreateRetryWindow < 0 {
+		return errors.New("create retry window cannot be negative")
 	}
 	if strings.TrimSpace(options.NodeName) == "" {
 		return errors.New("node name is required")
