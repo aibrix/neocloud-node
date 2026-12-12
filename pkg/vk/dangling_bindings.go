@@ -32,6 +32,7 @@ func (p *Provider) runDanglingCleanup(ctx context.Context, interval time.Duratio
 			return
 		case <-ticker.C:
 			p.deleteDanglingBindings(ctx)
+			p.sweepOrphanedEndpointSlices(ctx)
 		}
 	}
 }
@@ -118,6 +119,7 @@ func (p *Provider) deleteDanglingBinding(ctx context.Context, binding core.Bindi
 	// Drop any cached Pod and pending create retry before deleting so a
 	// concurrent retryCreates cannot recreate the binding after deletion.
 	p.forgetPod(podKey(binding.Namespace, binding.Name), binding.WorkloadUID)
+	p.deletePodEndpointSlicesLocked(ctx, binding.Namespace, binding.WorkloadUID)
 	if err := p.lifecycle.EnsureDeleted(ctx, binding.Namespace, binding.WorkloadUID); err != nil {
 		delay := p.recordDanglingBackoff(uidKey, p.clock())
 		log.Printf("neocloud-node dangling binding %s/%s: %v (retrying after %s)", binding.Namespace, binding.Name, err, delay)

@@ -82,5 +82,5 @@ func (p *Provider) retryCreatePod(ctx context.Context, key string, pod *corev1.P
 		current.Status.Phase == corev1.PodFailed || current.Status.Phase == corev1.PodSucceeded {
 		return
 	}
-	_ = p.upsertPod(ctx, current)
+	_ = p.upsertPod(ctx, current, true)
 }

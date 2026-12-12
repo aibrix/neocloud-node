@@ -354,6 +354,8 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		EventRecorder: newEventRecorder(kubeClient,
 			"neocloud-node/"+options.Provider),
 		PodClient:            kubeClient.CoreV1(),
+		ServiceClient:        kubeClient.CoreV1(),
+		EndpointSliceClient:  kubeClient.DiscoveryV1(),
 		StatusSyncContext:    ctx,
 		StatusSyncInterval:   options.StatusSyncInterval,
 		TerminalCleanupDelay: options.TerminalCleanupDelay,

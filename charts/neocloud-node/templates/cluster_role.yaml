@@ -34,3 +34,6 @@ rules:
   - apiGroups: ["cloud.aibrix.ai"]
     resources: ["cloudpodbindings/status"]
     verbs: ["get", "update"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["create", "delete", "get", "list", "update"]
