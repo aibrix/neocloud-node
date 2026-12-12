@@ -323,6 +323,7 @@ func (p *Provider) runStatusSync(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 			p.syncCachedPods(ctx)
+			p.deleteDanglingBindings(ctx)
 		}
 	}
 }
@@ -387,6 +388,7 @@ func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
 		return normalizeProviderError(err)
 	}
 
+	binding.NodeName = p.nodeName
 	binding, err = p.lifecycle.EnsureCreatedWithFallbackObserver(ctx, binding, func(from, to core.CreateCandidate, class core.ErrorClass) {
 		p.recordPodEvent(pod, corev1.EventTypeWarning, "FallbackAttempt",
 			fmt.Sprintf("Trying %s after %s failed (%s)", describeCreateCandidate(to), describeCreateCandidate(from), class))

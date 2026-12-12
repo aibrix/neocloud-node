@@ -144,6 +144,10 @@ type Binding struct {
 	RestartCount    int
 	Deleting        bool
 	LastError       string
+
+	// NodeName is the virtual node whose controller created the binding.
+	// Bindings created before it was recorded leave it empty.
+	NodeName string
 }
 
 func FindCondition(conditions []BindingCondition, conditionType ConditionType) *BindingCondition {

@@ -349,3 +349,26 @@ func TestBindingUpdateConflictDoesNotFallBackToFullUpdate(t *testing.T) {
 		t.Fatalf("update attempts = %d", updates)
 	}
 }
+
+func TestNodeNamePersistsAcrossStatusUpdates(t *testing.T) {
+	ctx := context.Background()
+	store := newTestBindingStore()
+	binding := testBinding()
+	binding.NodeName = "neocloud-node"
+
+	created, _, err := store.CreateOrGet(ctx, binding)
+	if err != nil {
+		t.Fatalf("CreateOrGet() error = %v", err)
+	}
+	created.RemoteID = "remote-1"
+	if _, err := store.Update(ctx, created); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	got, err := store.GetByWorkloadUID(ctx, binding.Namespace, binding.WorkloadUID)
+	if err != nil {
+		t.Fatalf("GetByWorkloadUID() error = %v", err)
+	}
+	if got.NodeName != "neocloud-node" {
+		t.Fatalf("NodeName = %q, want neocloud-node", got.NodeName)
+	}
+}
