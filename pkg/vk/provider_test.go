@@ -354,6 +354,10 @@ func TestMetricsResourceIncludesBindingBurnRate(t *testing.T) {
 		costSource: "runpod.adjustedCostPerHr",
 	})
 	pod := gpuPod("costed", "uid-costed")
+	pod.Annotations = map[string]string{
+		core.AnnotationGPUType:    "A40",
+		core.AnnotationMarketType: core.MarketTypeSpot,
+	}
 
 	if err := provider.CreatePod(ctx, pod); err != nil {
 		t.Fatalf("CreatePod() error = %v", err)
@@ -364,13 +368,59 @@ func TestMetricsResourceIncludesBindingBurnRate(t *testing.T) {
 	}
 	family := requireMetricFamily(t, metrics, "gpu_burst_node_current_burn_rate_usd_per_hour")
 	value := requireGaugeValue(t, family, map[string]string{
-		"namespace": "default",
-		"pod":       "costed",
-		"provider":  "runpod",
-		"remote_id": "remote-cost",
+		"namespace":   "default",
+		"pod":         "costed",
+		"provider":    "runpod",
+		"gpu_type":    "A40",
+		"market_type": "spot",
+		"remote_id":   "remote-cost",
 	})
 	if value != 0.74 {
 		t.Fatalf("burn rate = %.2f, want 0.74", value)
+	}
+
+	// Zero-cost / unknown-cost running binding still exports 0 with cost_source=unknown,
+	// and market aliases like "interruptible" normalize to canonical "spot".
+	unknownFamilies := bindingMetricFamilies([]core.Binding{
+		{
+			Namespace:   "team-a",
+			Name:        "uncosted",
+			WorkloadUID: "uid-uncosted",
+			RemoteID:    "remote-uncosted",
+			Phase:       core.BindingRunning,
+			Placement:   core.Placement{Provider: "lambda", GPUType: "gpu_1x_a10"},
+		},
+		{
+			Namespace:   "team-a",
+			Name:        "spot-alias",
+			WorkloadUID: "uid-spot-alias",
+			RemoteID:    "remote-spot-alias",
+			Phase:       core.BindingRunning,
+			Request:     core.WorkloadRequest{MarketType: "interruptible", GPUType: "RTX_4090"},
+			Placement:   core.Placement{Provider: "vast", GPUType: "RTX_4090"},
+			Cost:        core.CostStatus{HourlyUSD: 0.35, Source: "vast.bid_price"},
+		},
+	})
+	unknownFamily := requireMetricFamily(t, unknownFamilies, "gpu_burst_node_current_burn_rate_usd_per_hour")
+	if got := requireGaugeValue(t, unknownFamily, map[string]string{
+		"namespace":   "team-a",
+		"pod":         "uncosted",
+		"provider":    "lambda",
+		"gpu_type":    "gpu_1x_a10",
+		"market_type": "on-demand",
+		"cost_source": "unknown",
+	}); got != 0 {
+		t.Fatalf("unknown-cost burn rate = %.2f, want 0", got)
+	}
+	if got := requireGaugeValue(t, unknownFamily, map[string]string{
+		"namespace":   "team-a",
+		"pod":         "spot-alias",
+		"provider":    "vast",
+		"gpu_type":    "RTX_4090",
+		"market_type": "spot",
+		"cost_source": "vast.bid_price",
+	}); got != 0.35 {
+		t.Fatalf("spot-alias burn rate = %.2f, want 0.35", got)
 	}
 
 	phaseFamily := requireMetricFamily(t, metrics, "gpu_burst_node_binding_phase")

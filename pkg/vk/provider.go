@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -827,23 +828,31 @@ func bindingMetricFamilies(bindings []core.Binding) []*dto.MetricFamily {
 
 	for _, binding := range bindings {
 		provider := firstNonEmpty(binding.Placement.Provider, binding.Request.Provider)
+		gpuType := firstNonEmpty(binding.Placement.GPUType, binding.Request.GPUType, "unknown")
+		marketType := canonicalBurnRateMarketType(binding.Request.MarketType)
 		phaseFamily.Metric = append(phaseFamily.Metric, gaugeMetric(1,
 			label("namespace", binding.Namespace),
 			label("pod", binding.Name),
 			label("provider", provider),
 			label("phase", string(binding.Phase)),
 		))
-		if binding.Cost.HourlyUSD > 0 {
+		remoteGone := core.RemoteCleanedUp(binding) || func() bool {
+			c := core.FindCondition(binding.Conditions, core.ConditionRemoteDeleted)
+			return c != nil && c.Status == core.ConditionTrue
+		}()
+		if binding.Cost.HourlyUSD > 0 || (binding.Phase == core.BindingRunning && !remoteGone) {
 			hourlyUSD := binding.Cost.HourlyUSD
-			if core.RemoteCleanedUp(binding) {
+			if remoteGone {
 				hourlyUSD = 0
 			}
 			burnRateFamily.Metric = append(burnRateFamily.Metric, gaugeMetric(hourlyUSD,
 				label("namespace", binding.Namespace),
 				label("pod", binding.Name),
 				label("provider", provider),
+				label("gpu_type", gpuType),
+				label("market_type", marketType),
 				label("remote_id", binding.RemoteID),
-				label("cost_source", binding.Cost.Source),
+				label("cost_source", firstNonEmpty(binding.Cost.Source, "unknown")),
 			))
 		}
 	}
@@ -902,6 +911,17 @@ func (p *Provider) preemptionMetricFamily() *dto.MetricFamily {
 		})
 	}
 	return family
+}
+
+func canonicalBurnRateMarketType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case core.MarketTypeSpot, "interruptible", "preemptible", "bid":
+		return core.MarketTypeSpot
+	case core.MarketTypeOnDemand, "ondemand", "":
+		return core.MarketTypeOnDemand
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
 }
 
 func gaugeFamily(name string, help string) *dto.MetricFamily {
