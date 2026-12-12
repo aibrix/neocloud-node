@@ -274,28 +274,27 @@ const (
 )
 
 // handleContainerRestart applies the Pod restartPolicy when the provider
-// reports that it restarted the container in place. The uptime of one
-// container never decreases, although a provider may report the same stale
-// value for a while, so only an uptime lower than the last one observed counts
-// as a restart. With Always that matches kubelet and is only counted. With
-// Never or OnFailure the original command has finished; the controller stops
-// the remote workload so that it does not run again, and fails the Pod. The
-// exit code is not known, so the Pod cannot be reported as Succeeded. The
-// restart is recorded only after the stop succeeds, and a failed stop is
-// retried on the next sync.
+// reports that it restarted the container in place, that is when its restart
+// count exceeds the one recorded on the binding. The reported uptime is not
+// used: RunPod's can go backwards without a restart. With Always that matches
+// kubelet and is only counted. With Never or OnFailure the original command
+// has finished; the controller stops the remote workload so that it does not
+// run again, and fails the Pod. The exit code is not known, so the Pod cannot
+// be reported as Succeeded. The restart is recorded only after the stop
+// succeeds, and a failed stop is retried on the next sync.
 func handleContainerRestart(ctx context.Context, provider ProviderAdapter, binding *Binding, remote RemoteResource) error {
-	uptime := remote.ContainerUptime
-	if binding == nil || remote.Phase != RemoteRunning || uptime <= 0 {
+	if binding == nil || remote.Phase != RemoteRunning {
 		return nil
 	}
-	if uptime >= binding.ContainerUptime && !stopPending(binding) {
-		binding.ContainerUptime = uptime
+	if remote.ContainerUptime > 0 {
+		binding.ContainerUptime = remote.ContainerUptime
+	}
+	if remote.ContainerRestarts <= binding.RestartCount && !stopPending(binding) {
 		return nil
 	}
 
 	if binding.Request.RestartPolicy == string(RestartPolicyAlways) {
-		binding.RestartCount++
-		binding.ContainerUptime = uptime
+		binding.RestartCount = remote.ContainerRestarts
 		return nil
 	}
 
@@ -310,8 +309,7 @@ func handleContainerRestart(ctx context.Context, provider ProviderAdapter, bindi
 		})
 		return err
 	}
-	binding.RestartCount++
-	binding.ContainerUptime = uptime
+	binding.RestartCount = remote.ContainerRestarts
 	binding.Phase = BindingFailed
 	message := "the container exited and the provider restarted it, which restartPolicy " +
 		defaultString(binding.Request.RestartPolicy, string(RestartPolicyNever)) +
@@ -332,9 +330,8 @@ func handleContainerRestart(ctx context.Context, provider ProviderAdapter, bindi
 	return nil
 }
 
-// stopPending reports a restart whose stop failed. The new container's uptime
-// soon exceeds the last one observed, so the restart is remembered by the
-// condition rather than detected again.
+// stopPending reports a restart whose stop failed, so that the stop is retried
+// on the next sync.
 func stopPending(binding *Binding) bool {
 	condition := FindCondition(binding.Conditions, ConditionProviderError)
 	return condition != nil && condition.Status == ConditionTrue && condition.Reason == reasonStopFailed

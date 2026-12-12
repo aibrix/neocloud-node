@@ -55,8 +55,8 @@ The controller never recreates a remote workload in place. What happens when
 the container exits depends on the provider and on `restartPolicy`.
 
 RunPod restarts an exited container in place and keeps reporting the Pod as
-running; it does not report the exit code. The controller notices the restart
-from the container uptime, and:
+running. The controller notices the restart when RunPod's `restarts.count`
+increases, and:
 
 - with `Always`, keeps the Pod `Running` and increments the container's
   `restartCount`, as kubelet would, and records a `ContainerRestarted` event;
@@ -65,8 +65,10 @@ from the container uptime, and:
   `ContainerExited`. Because the exit code is unknown, a Pod whose command
   succeeded is reported as `Failed` too.
 
-RunPod refreshes the uptime about every 30 seconds, so the restart is noticed
-up to that long plus one status sync interval after it happens. The command may
+RunPod updates the count a few seconds after the exit, so the restart is
+noticed that long plus one status sync interval after it happens. The reported
+uptime is not used, because it can go backwards while the same container keeps
+running. The command may
 run again during that time before it is stopped, so batch commands should
 tolerate a partial second run. When a provider cannot report restarts,
 an exited container is reported only if the provider reports the workload as

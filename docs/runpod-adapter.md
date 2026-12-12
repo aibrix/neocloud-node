@@ -94,13 +94,16 @@ detaches existing network volumes; those volumes are not deleted by the adapter.
 
 ## Runtime and endpoints
 
-`Get` reads `runtime.uptime` from the same v2 response while status is `RUNNING`.
-A null runtime or nonpositive uptime produces no restart observation. Failed GETs
-are returned as errors rather than hidden by a second, optional runtime request.
-List responses have null runtime; they cannot supply restart or endpoint data.
+`Get` reads `restarts.count` and, while status is `RUNNING`, `runtime.uptime`
+from the same v2 response. A null runtime or nonpositive uptime records no
+uptime. Failed GETs are returned as errors rather than hidden by a second,
+optional runtime request. List responses have null runtime; they cannot supply
+endpoint data.
 
-The lifecycle compares successive uptime observations to detect containers
-restarted in place. See [restart semantics](compatibility-matrix.md#restart-semantics).
+The lifecycle detects a container restarted in place when `restarts.count`
+exceeds the count recorded on the binding. The uptime is only recorded: RunPod
+can report a lower uptime for the same container. See
+[restart semantics](compatibility-matrix.md#restart-semantics).
 
 Public TCP entries in `runtime.ports` map `private` to the container port and
 `ip`/`public` to the reachable address. Entries without an IP or public port,
