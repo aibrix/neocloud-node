@@ -81,7 +81,14 @@ type Provider struct {
 	statusEvents     map[string]statusEvent
 	createRetries    map[string]createRetry
 	danglingBackoffs map[string]danglingBackoff
+	preemptedUIDs    map[string]struct{}
+	preemptionCount  map[preemptionKey]float64
 	notifier         func(*corev1.Pod)
+}
+
+type preemptionKey struct {
+	provider string
+	gpuType  string
 }
 
 var _ nodeutil.Provider = (*Provider)(nil)
@@ -134,6 +141,8 @@ func NewProvider(config Config) (*Provider, error) {
 		statusEvents:     make(map[string]statusEvent),
 		createRetries:    make(map[string]createRetry),
 		danglingBackoffs: make(map[string]danglingBackoff),
+		preemptedUIDs:    make(map[string]struct{}),
+		preemptionCount:  make(map[preemptionKey]float64),
 	}
 	provider.lifecycle = core.NewLifecycleService(config.Store, config.Adapter, append(options,
 		core.WithRemoteCleanupObserver(func(binding core.Binding) {
@@ -328,7 +337,17 @@ func (p *Provider) GetMetricsResource(ctx context.Context) ([]*dto.MetricFamily,
 	if err != nil {
 		return nil, err
 	}
-	return bindingMetricFamilies(bindings), nil
+	for _, binding := range bindings {
+		if binding.NodeName != "" && binding.NodeName != p.nodeName {
+			continue
+		}
+		p.observePreemption(binding)
+	}
+	families := bindingMetricFamilies(bindings)
+	if preemptions := p.preemptionMetricFamily(); preemptions != nil {
+		families = append(families, preemptions)
+	}
+	return families, nil
 }
 
 func (p *Provider) runStatusSync(ctx context.Context, interval time.Duration) {
@@ -448,6 +467,10 @@ func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
 	p.pods[podKey(cached.Namespace, cached.Name)] = cached.DeepCopy()
 	delete(p.createRetries, podKey(cached.Namespace, cached.Name))
 	p.mu.Unlock()
+	p.observePreemption(binding)
+	if !binding.Deleting {
+		p.recordStatusSyncResult(cached, binding)
+	}
 
 	p.notify(cached)
 	return nil
@@ -495,6 +518,7 @@ func (p *Provider) syncPodStatusWith(ctx context.Context, pod *corev1.Pod, syncS
 	if !binding.Deleting {
 		p.recordStatusSyncResult(synced, binding)
 	}
+	p.observePreemption(binding)
 
 	if restarts := restartCount(synced.Status) - restartCount(pod.Status); restarts > 0 && len(pod.Status.ContainerStatuses) > 0 {
 		p.recordPodEvent(synced, corev1.EventTypeWarning, "ContainerRestarted",
@@ -617,10 +641,20 @@ func endpointsAnnotation(endpoints []core.Endpoint) (string, error) {
 }
 
 func podStatusChanged(before corev1.PodStatus, after corev1.PodStatus) bool {
-	if before.Phase != after.Phase || before.PodIP != after.PodIP || restartCount(before) != restartCount(after) {
+	if before.Phase != after.Phase || before.Reason != after.Reason || before.PodIP != after.PodIP || restartCount(before) != restartCount(after) {
 		return true
 	}
-	return podReady(before.Conditions) != podReady(after.Conditions)
+	return podReady(before.Conditions) != podReady(after.Conditions) ||
+		podConditionStatus(before.Conditions, corev1.DisruptionTarget) != podConditionStatus(after.Conditions, corev1.DisruptionTarget)
+}
+
+func podConditionStatus(conditions []corev1.PodCondition, conditionType corev1.PodConditionType) corev1.ConditionStatus {
+	for _, condition := range conditions {
+		if condition.Type == conditionType {
+			return condition.Status
+		}
+	}
+	return ""
 }
 
 func restartCount(status corev1.PodStatus) int32 {
@@ -668,6 +702,17 @@ func podWithBindingStatus(pod *corev1.Pod, binding core.Binding) *corev1.Pod {
 	out.Status.Phase = phase
 	out.Status.StartTime = startTime(out, now)
 	out.Status.Conditions = podConditions(phase, reason, message)
+	if core.IsPreempted(binding) {
+		out.Status.Reason = core.ReasonPreempted
+		out.Status.Message = message
+		out.Status.Conditions = append(out.Status.Conditions, corev1.PodCondition{
+			Type:               corev1.DisruptionTarget,
+			Status:             corev1.ConditionTrue,
+			Reason:             core.ReasonPreempted,
+			Message:            message,
+			LastTransitionTime: now,
+		})
+	}
 	out.Status.ContainerStatuses = containerStatuses(out.Spec.Containers, phase, now, reason, message)
 	for index := range out.Status.ContainerStatuses {
 		status := &out.Status.ContainerStatuses[index]
@@ -787,6 +832,59 @@ func bindingMetricFamilies(bindings []core.Binding) []*dto.MetricFamily {
 	return []*dto.MetricFamily{phaseFamily, burnRateFamily}
 }
 
+func (p *Provider) observePreemption(binding core.Binding) {
+	if !core.IsPreempted(binding) || binding.WorkloadUID == "" {
+		return
+	}
+	uidKey := binding.Namespace + "/" + binding.WorkloadUID
+	provider := firstNonEmpty(binding.Placement.Provider, binding.Request.Provider)
+	gpuType := firstNonEmpty(binding.Placement.GPUType, binding.Request.GPUType)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, seen := p.preemptedUIDs[uidKey]; seen {
+		return
+	}
+	p.preemptedUIDs[uidKey] = struct{}{}
+	p.preemptionCount[preemptionKey{provider: provider, gpuType: gpuType}]++
+}
+
+func (p *Provider) preemptionMetricFamily() *dto.MetricFamily {
+	p.mu.RLock()
+	if len(p.preemptionCount) == 0 {
+		p.mu.RUnlock()
+		return nil
+	}
+	keys := make([]preemptionKey, 0, len(p.preemptionCount))
+	counts := make(map[preemptionKey]float64, len(p.preemptionCount))
+	for k, v := range p.preemptionCount {
+		keys = append(keys, k)
+		counts[k] = v
+	}
+	p.mu.RUnlock()
+
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].provider != keys[j].provider {
+			return keys[i].provider < keys[j].provider
+		}
+		return keys[i].gpuType < keys[j].gpuType
+	})
+	name := "gpu_burst_node_preemptions_total"
+	help := "Total number of remote workload preemptions observed by provider and GPU type."
+	metricType := dto.MetricType_COUNTER
+	family := &dto.MetricFamily{Name: &name, Help: &help, Type: &metricType}
+	for _, k := range keys {
+		value := counts[k]
+		family.Metric = append(family.Metric, &dto.Metric{
+			Label: []*dto.LabelPair{
+				label("provider", k.provider),
+				label("gpu_type", k.gpuType),
+			},
+			Counter: &dto.Counter{Value: &value},
+		})
+	}
+	return family
+}
+
 func gaugeFamily(name string, help string) *dto.MetricFamily {
 	metricType := dto.MetricType_GAUGE
 	return &dto.MetricFamily{
@@ -881,6 +979,7 @@ func containerStatuses(containers []corev1.Container, phase corev1.PodPhase, now
 
 func podReasonMessage(binding core.Binding) (string, string) {
 	for _, conditionType := range []core.ConditionType{
+		core.ConditionPreempted,
 		core.ConditionUnsupportedSpec,
 		core.ConditionAuth,
 		core.ConditionCapacity,

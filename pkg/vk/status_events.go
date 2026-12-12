@@ -44,6 +44,10 @@ func (p *Provider) recordStatusSyncResult(pod *corev1.Pod, binding core.Binding)
 		p.recordStatusEvent(pod, statusEvent{reason: condition.Reason, missing: true}, condition.Message)
 		return
 	}
+	if condition := core.FindCondition(binding.Conditions, core.ConditionPreempted); condition != nil && condition.Status == core.ConditionTrue {
+		p.recordStatusEvent(pod, statusEvent{reason: core.ReasonPreempted, missing: true}, condition.Message)
+		return
+	}
 	p.recordStatusEvent(pod, statusEvent{}, "")
 }
 

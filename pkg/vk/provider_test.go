@@ -1143,3 +1143,106 @@ func TestPodReportsTheProviderExitCode(t *testing.T) {
 		t.Fatalf("phase=%s terminated=%#v, want Failed with exit code 3", status.Phase, terminated)
 	}
 }
+
+func TestPodReportsPreemptionAsDisruptionTargetWithEventAndMetric(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	adapter := core.NewFakeProvider("vast")
+	recorder := record.NewFakeRecorder(10)
+	provider, err := NewProvider(Config{
+		Store:         core.NewMemoryBindingStore(),
+		Adapter:       adapter,
+		EventRecorder: recorder,
+	})
+	if err != nil {
+		t.Fatalf("NewProvider() error = %v", err)
+	}
+	pod := gpuPod("spot-job", "uid-spot-preempted")
+	pod.Annotations = map[string]string{
+		core.AnnotationProvider: "vast",
+		core.AnnotationGPUType:  "RTX_4090",
+	}
+	if err := provider.CreatePod(ctx, pod); err != nil {
+		t.Fatalf("CreatePod() error = %v", err)
+	}
+	binding, err := provider.lifecycle.SyncStatus(ctx, "default", "uid-spot-preempted")
+	if err != nil {
+		t.Fatalf("SyncStatus() setup error = %v", err)
+	}
+	if err := adapter.SetStatus(binding.RemoteID, core.RemoteFailed, core.ReasonPreempted, "Vast interruptible instance was outbid"); err != nil {
+		t.Fatalf("SetStatus() error = %v", err)
+	}
+
+	status, err := provider.GetPodStatus(ctx, "default", "spot-job")
+	if err != nil {
+		t.Fatalf("GetPodStatus() error = %v", err)
+	}
+	if status.Phase != corev1.PodFailed || status.Reason != core.ReasonPreempted {
+		t.Fatalf("phase/reason = %s/%q, want Failed/Preempted", status.Phase, status.Reason)
+	}
+	if got := podConditionStatus(status.Conditions, corev1.DisruptionTarget); got != corev1.ConditionTrue {
+		t.Fatalf("DisruptionTarget condition = %q, want True (conditions=%#v)", got, status.Conditions)
+	}
+	var events []string
+	for len(recorder.Events) > 0 {
+		events = append(events, <-recorder.Events)
+	}
+	foundPreemptEvent := false
+	for _, ev := range events {
+		if strings.Contains(ev, "Warning Preempted ") {
+			foundPreemptEvent = true
+			break
+		}
+	}
+	if !foundPreemptEvent {
+		t.Fatalf("events = %#v, want Warning Preempted event", events)
+	}
+
+	// A transient sync failure after preemption must not cause Preempted to fire again.
+	provider.recordStatusSyncFailure(pod, binding, errors.New("cleanup error"))
+	_, _ = provider.GetPodStatus(ctx, "default", "spot-job")
+	for len(recorder.Events) > 0 {
+		if ev := <-recorder.Events; strings.Contains(ev, "Warning Preempted ") {
+			t.Fatalf("unexpected duplicate Preempted event: %q", ev)
+		}
+	}
+
+	// Preemptions owned by another virtual node must not be counted by this node.
+	_, _, err = provider.store.CreateOrGet(ctx, core.Binding{
+		Namespace:   "default",
+		Name:        "foreign-spot",
+		WorkloadUID: "uid-foreign-spot",
+		NodeName:    "other-node",
+		Phase:       core.BindingFailed,
+		Placement:   core.Placement{Provider: "vast", GPUType: "RTX_4090"},
+		Conditions: []core.BindingCondition{{
+			Type:   core.ConditionPreempted,
+			Status: core.ConditionTrue,
+			Reason: core.ReasonPreempted,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateOrGet(foreign) error = %v", err)
+	}
+
+	families, err := provider.GetMetricsResource(ctx)
+	if err != nil {
+		t.Fatalf("GetMetricsResource() error = %v", err)
+	}
+	foundMetric := false
+	for _, family := range families {
+		if family.GetName() != "gpu_burst_node_preemptions_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			if got := metric.GetCounter().GetValue(); got != 1 {
+				t.Fatalf("gpu_burst_node_preemptions_total = %v, want 1", got)
+			}
+			foundMetric = true
+		}
+	}
+	if !foundMetric {
+		t.Fatalf("metrics = %#v, want gpu_burst_node_preemptions_total=1", families)
+	}
+}

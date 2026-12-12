@@ -271,6 +271,13 @@ func TestClientGetMapsLambdaStatus(t *testing.T) {
 			if remote.Phase != tt.wantPhase {
 				t.Fatalf("phase = %s, want %s", remote.Phase, tt.wantPhase)
 			}
+			wantReason := ""
+			if tt.status == "preempted" {
+				wantReason = core.ReasonPreempted
+			}
+			if remote.StatusReason != wantReason {
+				t.Fatalf("statusReason = %q, want %q", remote.StatusReason, wantReason)
+			}
 			if math.Abs(remote.HourlyCost-15.92) > 0.000001 || remote.CostSource != "lambda.instance_type.price_cents_per_hour" {
 				t.Fatalf("cost = %.2f/%q, want 15.92 lambda source", remote.HourlyCost, remote.CostSource)
 			}

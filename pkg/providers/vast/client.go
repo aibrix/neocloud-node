@@ -615,6 +615,7 @@ type instance struct {
 	ActualStatus   string      `json:"actual_status"`
 	CurState       string      `json:"cur_state"`
 	IntendedStatus string      `json:"intended_status"`
+	StatusMsg      string      `json:"status_msg"`
 	GPUName        string      `json:"gpu_name"`
 	NumGPUs        numberValue `json:"num_gpus"`
 	GPURAM         numberValue `json:"gpu_ram"`
@@ -700,16 +701,42 @@ func (n *numberValue) UnmarshalJSON(data []byte) error {
 
 func remoteFromInstance(instance instance, idempotencyKey string, request core.WorkloadRequest) core.RemoteResource {
 	request = requestWithInstanceShape(request, instance)
+	phase := phaseFromInstance(instance)
+	statusReason, statusMessage := preemptionStatus(instance, phase)
 	return core.RemoteResource{
 		ID:             instance.ID.String(),
 		IdempotencyKey: idempotencyKey,
 		ExternalName:   instance.Label,
 		Provider:       providerName,
-		Phase:          phaseFromInstance(instance),
+		Phase:          phase,
 		Request:        request,
 		HourlyCost:     instanceHourlyCost(instance),
 		CostSource:     instanceCostSource(instance),
+		StatusReason:   statusReason,
+		StatusMessage:  statusMessage,
 	}
+}
+
+func preemptionStatus(instance instance, phase core.RemotePhase) (string, string) {
+	if phase != core.RemoteFailed {
+		return "", ""
+	}
+	isInterruptible := instance.IsBid || (instance.BidPrice.set && instance.BidPrice.value > 0)
+	if !isInterruptible {
+		return "", ""
+	}
+	msg := strings.TrimSpace(instance.StatusMsg)
+	lowerMsg := strings.ToLower(msg)
+	outbidMsg := strings.Contains(lowerMsg, "outbid") || strings.Contains(lowerMsg, "preempt")
+	stoppedByProvider := strings.EqualFold(strings.TrimSpace(instance.ActualStatus), "stopped") &&
+		strings.EqualFold(strings.TrimSpace(instance.IntendedStatus), "running")
+	if !outbidMsg && !stoppedByProvider {
+		return "", ""
+	}
+	if msg == "" {
+		msg = "Vast interruptible instance was outbid or preempted"
+	}
+	return core.ReasonPreempted, msg
 }
 
 func requestWithInstanceShape(request core.WorkloadRequest, instance instance) core.WorkloadRequest {

@@ -16,6 +16,55 @@ import (
 	burstresource "github.com/aibrix/neocloud-node/pkg/resource"
 )
 
+func TestVastPreemptionStatusMapping(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		inst       instance
+		wantPhase  core.RemotePhase
+		wantReason string
+	}{
+		{
+			name:       "interruptible outbid status_msg",
+			inst:       instance{ID: identifier{value: "1"}, IsBid: true, ActualStatus: "exited", IntendedStatus: "running", StatusMsg: "Instance outbid by higher offer"},
+			wantPhase:  core.RemoteFailed,
+			wantReason: core.ReasonPreempted,
+		},
+		{
+			name:       "interruptible stopped while intended running is preempted",
+			inst:       instance{ID: identifier{value: "2"}, IsBid: true, ActualStatus: "stopped", IntendedStatus: "running"},
+			wantPhase:  core.RemoteFailed,
+			wantReason: core.ReasonPreempted,
+		},
+		{
+			name:       "interruptible intentionally stopped is not preempted",
+			inst:       instance{ID: identifier{value: "3"}, IsBid: true, ActualStatus: "stopped", IntendedStatus: "stopped"},
+			wantPhase:  core.RemoteFailed,
+			wantReason: "",
+		},
+		{
+			name:       "interruptible normal container exit",
+			inst:       instance{ID: identifier{value: "4"}, IsBid: true, ActualStatus: "exited", IntendedStatus: "running"},
+			wantPhase:  core.RemoteFailed,
+			wantReason: "",
+		},
+		{
+			name:       "on-demand stopped while intended running is not preempted",
+			inst:       instance{ID: identifier{value: "5"}, IsBid: false, ActualStatus: "stopped", IntendedStatus: "running"},
+			wantPhase:  core.RemoteFailed,
+			wantReason: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := remoteFromInstance(tc.inst, "default/uid", core.WorkloadRequest{})
+			if remote.Phase != tc.wantPhase || remote.StatusReason != tc.wantReason {
+				t.Fatalf("phase/reason = %s/%q, want %s/%q", remote.Phase, remote.StatusReason, tc.wantPhase, tc.wantReason)
+			}
+		})
+	}
+}
+
 func TestManagedResourceNamePreservesClusterTagAndDistinctUIDs(t *testing.T) {
 	t.Parallel()
 

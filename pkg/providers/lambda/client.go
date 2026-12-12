@@ -377,7 +377,7 @@ type InstanceFilter struct {
 }
 
 func remoteFromInstance(instance instance) core.RemoteResource {
-	return core.RemoteResource{
+	remote := core.RemoteResource{
 		ID:                 instance.ID,
 		ExternalName:       instance.Name,
 		Provider:           providerName,
@@ -387,6 +387,11 @@ func remoteFromInstance(instance instance) core.RemoteResource {
 		HourlyCost:         float64(instance.InstanceType.PriceCentsPerHour) / 100.0,
 		CostSource:         costSource(instance),
 	}
+	if strings.EqualFold(strings.TrimSpace(instance.Status), "preempted") {
+		remote.StatusReason = core.ReasonPreempted
+		remote.StatusMessage = "Lambda instance was preempted"
+	}
+	return remote
 }
 
 func requestFromInstance(instance instance) core.WorkloadRequest {
