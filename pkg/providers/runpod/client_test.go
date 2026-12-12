@@ -480,6 +480,32 @@ func TestClientGetReadsContainerUptime(t *testing.T) {
 	}
 }
 
+func TestClientGetReadsContainerRestarts(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, body string
+		want       int
+	}{
+		{"restarted", `{"status":"RUNNING","restarts":{"policy":"ALWAYS","count":2,"lastExitCode":3}}`, 2},
+		{"never restarted", `{"status":"RUNNING","restarts":{"policy":"ALWAYS","count":0,"lastExitCode":null}}`, 0},
+		{"no restarts field", `{"status":"RUNNING"}`, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			remote, err := NewClient(Config{BaseURL: server.URL + "/v2"}).Get(context.Background(), "runpod-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if remote.ContainerRestarts != tt.want {
+				t.Fatalf("restarts = %d, want %d", remote.ContainerRestarts, tt.want)
+			}
+		})
+	}
+}
+
 func TestClientBaseURLDefaults(t *testing.T) {
 	t.Parallel()
 	if got := NewClient(Config{}).baseURL; got != "https://api.runpod.io/v2" {

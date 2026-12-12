@@ -38,15 +38,22 @@ func syncWithUptime(t *testing.T, service *LifecycleService, provider *FakeProvi
 	return service.SyncStatus(context.Background(), "default", "pod-restart")
 }
 
+func syncWithRestarts(t *testing.T, service *LifecycleService, provider *FakeProvider, remoteID string, restarts int) (Binding, error) {
+	t.Helper()
+
+	if err := provider.SetContainerRestarts(remoteID, restarts); err != nil {
+		t.Fatalf("SetContainerRestarts() error = %v", err)
+	}
+	return service.SyncStatus(context.Background(), "default", "pod-restart")
+}
+
 func TestContainerRestartIsCountedForRestartPolicyAlways(t *testing.T) {
 	t.Parallel()
 
 	provider := NewFakeProvider("runpod")
 	service, store, binding := newRestartTestService(t, provider, RestartPolicyAlways)
 
-	// RunPod refreshes the uptime about every 30 seconds and repeats the last
-	// value in between. Repeated and growing values are the same container.
-	for _, seconds := range []int{26, 26, 26, 55, 55} {
+	for _, seconds := range []int{26, 55} {
 		synced, err := syncWithUptime(t, service, provider, binding.RemoteID, seconds)
 		if err != nil {
 			t.Fatalf("SyncStatus() error = %v", err)
@@ -56,19 +63,23 @@ func TestContainerRestartIsCountedForRestartPolicyAlways(t *testing.T) {
 		}
 	}
 
-	synced, err := syncWithUptime(t, service, provider, binding.RemoteID, 23)
+	synced, err := syncWithRestarts(t, service, provider, binding.RemoteID, 1)
 	if err != nil {
 		t.Fatalf("SyncStatus() error = %v", err)
 	}
-	if synced.Phase != BindingRunning || synced.RestartCount != 1 || synced.ContainerUptime != 23*time.Second {
-		t.Fatalf("binding = %s restarts=%d uptime=%s, want Running/1/23s", synced.Phase, synced.RestartCount, synced.ContainerUptime)
+	if synced.Phase != BindingRunning || synced.RestartCount != 1 {
+		t.Fatalf("binding = %s restarts=%d, want Running/1", synced.Phase, synced.RestartCount)
+	}
+	synced, err = syncWithRestarts(t, service, provider, binding.RemoteID, 3)
+	if err != nil || synced.RestartCount != 3 {
+		t.Fatalf("restart count after two more restarts = %d, %v; want 3", synced.RestartCount, err)
 	}
 	if got := provider.StopCount(); got != 0 {
 		t.Fatalf("stop count = %d, want 0 for restartPolicy Always", got)
 	}
 	stored, err := store.GetByWorkloadUID(context.Background(), "default", "pod-restart")
-	if err != nil || stored.RestartCount != 1 {
-		t.Fatalf("stored restart count = %d, %v; want 1", stored.RestartCount, err)
+	if err != nil || stored.RestartCount != 3 {
+		t.Fatalf("stored restart count = %d, %v; want 3", stored.RestartCount, err)
 	}
 }
 
@@ -90,7 +101,7 @@ func TestContainerExitStopsRemoteForBatchPolicies(t *testing.T) {
 				t.Fatalf("stop count before a restart = %d, want 0", got)
 			}
 
-			synced, err := syncWithUptime(t, service, provider, binding.RemoteID, 4)
+			synced, err := syncWithRestarts(t, service, provider, binding.RemoteID, 1)
 			if err != nil {
 				t.Fatalf("SyncStatus() error = %v", err)
 			}
@@ -130,7 +141,7 @@ func TestContainerExitRetriesFailedStop(t *testing.T) {
 
 	stopErr := &ProviderError{Provider: "runpod", Operation: "post", Class: ErrorClassTransient, Message: "unavailable"}
 	provider.SetStopError(stopErr)
-	synced, err := syncWithUptime(t, service, provider, binding.RemoteID, 5)
+	synced, err := syncWithRestarts(t, service, provider, binding.RemoteID, 1)
 	if !errors.Is(err, stopErr) {
 		t.Fatalf("SyncStatus() error = %v, want stop error", err)
 	}
@@ -145,8 +156,7 @@ func TestContainerExitRetriesFailedStop(t *testing.T) {
 		t.Fatalf("stored provider error condition = %#v, want %s", condition, reasonStopFailed)
 	}
 
-	// By the retry the new container has run longer than the old one did, so
-	// only the failed stop recorded on the binding shows that it exited.
+	// The retry happens because of the failed stop recorded on the binding.
 	provider.SetStopError(nil)
 	synced, err = syncWithUptime(t, service, provider, binding.RemoteID, 90)
 	if err != nil {
@@ -171,7 +181,7 @@ func TestContainerExitDeletesRemoteWhenProviderCannotStop(t *testing.T) {
 	if _, err := syncWithUptime(t, service, fake, binding.RemoteID, 60); err != nil {
 		t.Fatalf("SyncStatus() error = %v", err)
 	}
-	synced, err := syncWithUptime(t, service, fake, binding.RemoteID, 5)
+	synced, err := syncWithRestarts(t, service, fake, binding.RemoteID, 1)
 	if err != nil {
 		t.Fatalf("SyncStatus() error = %v", err)
 	}
@@ -197,5 +207,27 @@ func TestContainerUptimeIsIgnoredUntilRunning(t *testing.T) {
 	}
 	if synced.ContainerUptime != 0 {
 		t.Fatalf("container uptime = %s, want unset while the remote is not running", synced.ContainerUptime)
+	}
+}
+
+// RunPod's reported uptime can go backwards without a restart: measured on
+// 2026-12-12 as 2, 7, 5 seconds while restarts.count stayed 0. Only the
+// provider's restart count shows a restart.
+func TestUptimeGoingBackwardsWithoutRestartIsNotAnExit(t *testing.T) {
+	t.Parallel()
+
+	provider := NewFakeProvider("runpod")
+	service, _, binding := newRestartTestService(t, provider, RestartPolicyNever)
+	for _, seconds := range []int{2, 7, 5, 5, 31} {
+		synced, err := syncWithUptime(t, service, provider, binding.RemoteID, seconds)
+		if err != nil {
+			t.Fatalf("SyncStatus() error = %v", err)
+		}
+		if synced.Phase != BindingRunning || synced.RestartCount != 0 {
+			t.Fatalf("after uptime %ds: binding = %s restarts=%d, want Running/0", seconds, synced.Phase, synced.RestartCount)
+		}
+	}
+	if got := provider.StopCount(); got != 0 {
+		t.Fatalf("stop count = %d, want 0", got)
 	}
 }

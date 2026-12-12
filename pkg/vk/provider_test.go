@@ -641,8 +641,8 @@ func TestContainerRestartIsReportedOnPod(t *testing.T) {
 			if _, err := provider.GetPodStatus(ctx, "default", "restart"); err != nil {
 				t.Fatalf("GetPodStatus() baseline error = %v", err)
 			}
-			if err := adapter.SetContainerUptime(binding.RemoteID, 5*time.Second); err != nil {
-				t.Fatalf("SetContainerUptime() error = %v", err)
+			if err := adapter.SetContainerRestarts(binding.RemoteID, 1); err != nil {
+				t.Fatalf("SetContainerRestarts() error = %v", err)
 			}
 
 			status, err := provider.GetPodStatus(ctx, "default", "restart")

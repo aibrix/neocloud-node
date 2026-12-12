@@ -283,7 +283,10 @@ type podResponse struct {
 	} `json:"gpu"`
 	DataCenterID string    `json:"dataCenterId"`
 	Mounts       podMounts `json:"mounts"`
-	Runtime      *struct {
+	Restarts     *struct {
+		Count int `json:"count"`
+	} `json:"restarts"`
+	Runtime *struct {
 		Uptime int64 `json:"uptime"`
 		Ports  []struct {
 			Private int    `json:"private"`
@@ -301,7 +304,7 @@ type PodFilter struct {
 func remoteFromPod(pod podResponse, idempotencyKey string, request core.WorkloadRequest) core.RemoteResource {
 	request = requestWithPodShape(request, pod)
 	reason, message := statusDetailFromStatus(pod.Status)
-	return core.RemoteResource{
+	remote := core.RemoteResource{
 		ID:              pod.ID,
 		IdempotencyKey:  idempotencyKey,
 		ExternalName:    pod.Name,
@@ -315,6 +318,10 @@ func remoteFromPod(pod podResponse, idempotencyKey string, request core.Workload
 		StatusReason:    reason,
 		StatusMessage:   message,
 	}
+	if pod.Restarts != nil {
+		remote.ContainerRestarts = pod.Restarts.Count
+	}
+	return remote
 }
 
 func requestWithPodShape(request core.WorkloadRequest, pod podResponse) core.WorkloadRequest {

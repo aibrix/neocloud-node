@@ -43,9 +43,12 @@ type RemoteResource struct {
 	StatusReason  string
 	StatusMessage string
 	// ContainerUptime is how long the container has run, or zero when
-	// unknown. Some providers restart an exited container in place, so an
-	// uptime lower than previously observed means the container exited.
+	// unknown. It is informational: a provider may report a lower value
+	// without a restart.
 	ContainerUptime time.Duration
+	// ContainerRestarts counts how often the provider restarted the exited
+	// container in place.
+	ContainerRestarts int
 }
 
 type ProviderAdapter interface {
@@ -231,6 +234,21 @@ func (p *FakeProvider) StopCount() int {
 	defer p.mu.RUnlock()
 
 	return p.stopCount
+}
+
+// SetContainerRestarts changes how often the fake container was restarted.
+func (p *FakeProvider) SetContainerRestarts(remoteID string, restarts int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	remote, ok := p.byID[remoteID]
+	if !ok {
+		return ErrRemoteNotFound
+	}
+	remote.ContainerRestarts = restarts
+	p.byID[remoteID] = remote
+	p.byKey[remote.IdempotencyKey] = remote
+	return nil
 }
 
 // SetContainerUptime changes how long the fake container has run.

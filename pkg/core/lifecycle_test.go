@@ -1081,7 +1081,7 @@ func TestLifecycleServiceClearsEndpointsWhenWorkloadStops(t *testing.T) {
 			return provider.SetStatus(remoteID, RemoteFailed, "RemoteExited", "exited")
 		}},
 		{"restart stopped by restartPolicy", func(provider *FakeProvider, remoteID string) error {
-			return provider.SetContainerUptime(remoteID, 4*time.Second)
+			return provider.SetContainerRestarts(remoteID, 1)
 		}},
 		{"remote deleted outside the controller", func(provider *FakeProvider, remoteID string) error {
 			return provider.Delete(context.Background(), remoteID)
