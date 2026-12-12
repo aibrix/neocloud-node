@@ -123,6 +123,10 @@ spec:
                       lastTransitionTime:
                         type: string
                         format: date-time
+                startedAt:
+                  description: When the remote workload was first observed running. Set once and never reset on restarts.
+                  type: string
+                  format: date-time
                 containerUptimeSeconds:
                   description: Container uptime the provider last reported, in seconds.
                   type: integer

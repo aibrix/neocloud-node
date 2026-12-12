@@ -244,7 +244,7 @@ func objectForBinding(binding core.Binding) *unstructured.Unstructured {
 }
 
 func statusFromBinding(binding core.Binding) map[string]interface{} {
-	return map[string]interface{}{
+	status := map[string]interface{}{
 		"podName":                binding.Name,
 		"workloadUID":            binding.WorkloadUID,
 		"phase":                  string(binding.Phase),
@@ -260,6 +260,12 @@ func statusFromBinding(binding core.Binding) map[string]interface{} {
 		"deleting":               binding.Deleting,
 		"lastError":              binding.LastError,
 	}
+	// The schema requires a date-time, so an unset start must be omitted rather
+	// than written as an empty string.
+	if startedAt := timeToString(binding.StartedAt); startedAt != "" {
+		status["startedAt"] = startedAt
+	}
+	return status
 }
 
 func bindingFromObject(object *unstructured.Unstructured) (core.Binding, error) {
@@ -289,6 +295,7 @@ func bindingFromObject(object *unstructured.Unstructured) (core.Binding, error) 
 		Attempts:        attemptsFromSlice(asSlice(status["attempts"])),
 		Conditions:      conditionsFromSlice(asSlice(status["conditions"])),
 		Endpoints:       endpointsFromSlice(asSlice(status["endpoints"])),
+		StartedAt:       timeFromString(stringValue(status["startedAt"])),
 		ContainerUptime: time.Duration(intValue(status["containerUptimeSeconds"])) * time.Second,
 		RestartCount:    intValue(status["restartCount"]),
 		Deleting:        boolValue(status["deleting"]),

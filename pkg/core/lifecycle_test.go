@@ -104,6 +104,161 @@ func TestLifecycleServiceRecordsRemoteCostOnCreate(t *testing.T) {
 	}
 }
 
+func TestLifecycleServiceRecordsStartedAtOnCreate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := NewMemoryBindingStore()
+	service := NewLifecycleService(store, NewFakeProvider("runpod"))
+	started := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return started }
+
+	binding, err := service.EnsureCreated(ctx, Binding{
+		Namespace:   "default",
+		Name:        "train-job",
+		WorkloadUID: "pod-billing-create",
+		Request: WorkloadRequest{
+			Image:    "example.com/train:latest",
+			GPUCount: 1,
+			Provider: "runpod",
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureCreated returned error: %v", err)
+	}
+	if !binding.StartedAt.Equal(started) {
+		t.Fatalf("binding started at = %s, want %s", binding.StartedAt, started)
+	}
+
+	stored, err := store.GetByWorkloadUID(ctx, "default", "pod-billing-create")
+	if err != nil {
+		t.Fatalf("GetByWorkloadUID returned error: %v", err)
+	}
+	if !stored.StartedAt.Equal(started) {
+		t.Fatalf("stored started at = %s, want %s", stored.StartedAt, started)
+	}
+}
+
+func TestLifecycleServiceKeepsStartedAtAcrossCostRefresh(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := NewMemoryBindingStore()
+	service := NewLifecycleService(store, &costProvider{})
+	started := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return started }
+
+	if _, err := service.EnsureCreated(ctx, Binding{
+		Namespace:   "default",
+		Name:        "train-job",
+		WorkloadUID: "pod-billing-refresh",
+		Request: WorkloadRequest{
+			Image:    "example.com/train:latest",
+			GPUCount: 1,
+			Provider: "runpod",
+		},
+	}); err != nil {
+		t.Fatalf("EnsureCreated returned error: %v", err)
+	}
+
+	service.now = func() time.Time { return started.Add(15 * time.Minute) }
+	synced, err := service.SyncStatus(ctx, "default", "pod-billing-refresh")
+	if err != nil {
+		t.Fatalf("SyncStatus returned error: %v", err)
+	}
+	// The sync replaces the whole cost status; the start must not move with it.
+	if synced.Cost.HourlyUSD != 0.50 {
+		t.Fatalf("synced hourly cost = %v, want the refreshed provider value", synced.Cost.HourlyUSD)
+	}
+	if !synced.StartedAt.Equal(started) {
+		t.Fatalf("started at = %s, want %s", synced.StartedAt, started)
+	}
+
+	stored, err := store.GetByWorkloadUID(ctx, "default", "pod-billing-refresh")
+	if err != nil {
+		t.Fatalf("GetByWorkloadUID returned error: %v", err)
+	}
+	if !stored.StartedAt.Equal(started) || stored.Cost.HourlyUSD != 0.50 {
+		t.Fatalf("stored started at/cost = %s/%v, want %s/0.5", stored.StartedAt, stored.Cost.HourlyUSD, started)
+	}
+}
+
+func TestLifecycleServiceBackfillsStartedAtForExistingBinding(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := NewMemoryBindingStore()
+	service := NewLifecycleService(store, NewFakeProvider("runpod"))
+	created := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return created }
+
+	binding, err := service.EnsureCreated(ctx, Binding{
+		Namespace:   "default",
+		Name:        "train-job",
+		WorkloadUID: "pod-billing-backfill",
+		Request: WorkloadRequest{
+			Image:    "example.com/train:latest",
+			GPUCount: 1,
+			Provider: "runpod",
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureCreated returned error: %v", err)
+	}
+	// Bindings written before this field existed have a running remote but no start.
+	binding.StartedAt = time.Time{}
+	if _, err := store.Update(ctx, binding); err != nil {
+		t.Fatalf("Update returned error: %v", err)
+	}
+
+	observed := created.Add(time.Hour)
+	service.now = func() time.Time { return observed }
+	synced, err := service.SyncStatus(ctx, "default", "pod-billing-backfill")
+	if err != nil {
+		t.Fatalf("SyncStatus returned error: %v", err)
+	}
+	if !synced.StartedAt.Equal(observed) {
+		t.Fatalf("started at = %s, want %s", synced.StartedAt, observed)
+	}
+
+	stored, err := store.GetByWorkloadUID(ctx, "default", "pod-billing-backfill")
+	if err != nil {
+		t.Fatalf("GetByWorkloadUID returned error: %v", err)
+	}
+	if !stored.StartedAt.Equal(observed) {
+		t.Fatalf("stored started at = %s, want %s", stored.StartedAt, observed)
+	}
+}
+
+func TestLifecycleServiceDoesNotRecordStartBeforeRemoteRuns(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := NewMemoryBindingStore()
+	service := NewLifecycleService(store, &pendingCreateProvider{FakeProvider: NewFakeProvider("runpod")})
+	service.now = func() time.Time { return time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC) }
+
+	binding, err := service.EnsureCreated(ctx, Binding{
+		Namespace:   "default",
+		Name:        "train-job",
+		WorkloadUID: "pod-billing-pending",
+		Request: WorkloadRequest{
+			Image:    "example.com/train:latest",
+			GPUCount: 1,
+			Provider: "runpod",
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureCreated returned error: %v", err)
+	}
+	if binding.Phase != BindingPending {
+		t.Fatalf("binding phase = %q, want %q", binding.Phase, BindingPending)
+	}
+	if !binding.StartedAt.IsZero() {
+		t.Fatalf("started at = %s, want zero until the remote runs", binding.StartedAt)
+	}
+}
+
 func TestLifecycleServiceRecordsCandidateCostEstimateOnCreate(t *testing.T) {
 	t.Parallel()
 
@@ -555,6 +710,9 @@ func TestRecordRunnerStatusMarksBindingRunning(t *testing.T) {
 	if binding.Phase != BindingRunning {
 		t.Fatalf("phase = %s, want %s", binding.Phase, BindingRunning)
 	}
+	if binding.StartedAt.IsZero() {
+		t.Fatal("started at was not recorded when the runner started")
+	}
 	condition := FindCondition(binding.Conditions, ConditionReady)
 	if condition == nil || condition.Status != ConditionTrue || condition.Reason != "RunnerRunning" {
 		t.Fatalf("ready condition = %#v, want RunnerRunning true", condition)
@@ -688,6 +846,18 @@ func TestLifecycleServiceEnsureDeletedKeepsBindingWhenRemoteDeleteFails(t *testi
 type deleteOnceProvider struct {
 	ProviderAdapter
 	deleteErr error
+}
+
+// pendingCreateProvider reports a pending remote on create, like providers that
+// return before the instance has booted.
+type pendingCreateProvider struct {
+	*FakeProvider
+}
+
+func (p *pendingCreateProvider) Create(ctx context.Context, idempotencyKey string, request WorkloadRequest) (RemoteResource, error) {
+	remote, err := p.FakeProvider.Create(ctx, idempotencyKey, request)
+	remote.Phase = RemotePending
+	return remote, err
 }
 
 type costProvider struct{}
