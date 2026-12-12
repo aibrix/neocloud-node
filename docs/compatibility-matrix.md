@@ -206,6 +206,19 @@ The controller's ClusterRole allows it to read Secrets in all namespaces.
 
 `$(VAR)` references in `env`, `command` and `args` are not expanded.
 
+## Bindings Written Before The Node Was Recorded
+
+Each CloudPodBinding carries the virtual node that created it in the
+`cloud.aibrix.ai/node-name` annotation. The periodic check that deletes the
+remote workload of a Pod that disappeared while the controller was down only
+considers bindings of its own node, so a binding written by a release that did
+not record the node is skipped. The controller records the node on such a
+binding the first time it syncs its Pod again, which closes the gap for every
+Pod that still exists when the new version starts. A binding whose Pod was
+already force-deleted before the upgrade keeps no owner: its remote workload
+stays until an operator deletes it, because the orphan sweeper counts a remote
+that a binding still references as in use.
+
 ## Non-Goals For Phase 1
 
 - Kubernetes Service / ClusterIP connectivity to remote pods.

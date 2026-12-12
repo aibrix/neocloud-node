@@ -405,3 +405,99 @@ func TestExitCodeRoundTrips(t *testing.T) {
 		created = updated
 	}
 }
+
+func TestCreateOrGetAdoptsABindingThatHasNoNodeName(t *testing.T) {
+	ctx := context.Background()
+	store := newTestBindingStore()
+
+	// A binding written by a release that did not record the node yet.
+	legacy := testBinding()
+	if _, _, err := store.CreateOrGet(ctx, legacy); err != nil {
+		t.Fatalf("CreateOrGet() setup error = %v", err)
+	}
+	object, err := store.client.Resource(CloudPodBindingsGVR).Namespace(legacy.Namespace).
+		Get(ctx, BindingName(legacy.WorkloadUID), metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("setup Get() error = %v", err)
+	}
+	if _, found := object.GetAnnotations()[AnnotationNodeName]; found {
+		t.Fatal("setup binding already carries the node name")
+	}
+
+	desired := testBinding()
+	desired.NodeName = "neocloud-node"
+	got, created, err := store.CreateOrGet(ctx, desired)
+	if err != nil {
+		t.Fatalf("CreateOrGet() error = %v", err)
+	}
+	if created {
+		t.Fatal("CreateOrGet() created = true, want false")
+	}
+	if got.NodeName != "neocloud-node" {
+		t.Fatalf("returned NodeName = %q, want neocloud-node", got.NodeName)
+	}
+
+	stored, err := store.GetByWorkloadUID(ctx, legacy.Namespace, legacy.WorkloadUID)
+	if err != nil {
+		t.Fatalf("GetByWorkloadUID() error = %v", err)
+	}
+	if stored.NodeName != "neocloud-node" {
+		t.Fatalf("stored NodeName = %q, want neocloud-node", stored.NodeName)
+	}
+}
+
+func TestCreateOrGetKeepsTheNodeNameOfAnotherNode(t *testing.T) {
+	ctx := context.Background()
+	store := newTestBindingStore()
+
+	owned := testBinding()
+	owned.NodeName = "neocloud-node-a"
+	if _, _, err := store.CreateOrGet(ctx, owned); err != nil {
+		t.Fatalf("CreateOrGet() setup error = %v", err)
+	}
+
+	desired := testBinding()
+	desired.NodeName = "neocloud-node-b"
+	got, _, err := store.CreateOrGet(ctx, desired)
+	if err != nil {
+		t.Fatalf("CreateOrGet() error = %v", err)
+	}
+	if got.NodeName != "neocloud-node-a" {
+		t.Fatalf("returned NodeName = %q, want neocloud-node-a", got.NodeName)
+	}
+}
+
+func TestCreateOrGetSurvivesAnAdoptionThatIsRefused(t *testing.T) {
+	ctx := context.Background()
+	store := newTestBindingStore()
+	legacy := testBinding()
+	if _, _, err := store.CreateOrGet(ctx, legacy); err != nil {
+		t.Fatalf("CreateOrGet() setup error = %v", err)
+	}
+
+	client := store.client.(*fake.FakeDynamicClient)
+	refused := 0
+	client.PrependReactor("update", "cloudpodbindings", func(action ktesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "" {
+			return false, nil, nil
+		}
+		refused++
+		return true, nil, apierrors.NewForbidden(CloudPodBindingsGVR.GroupResource(), legacy.Name, errors.New("no update"))
+	})
+
+	desired := testBinding()
+	desired.NodeName = "neocloud-node"
+	got, created, err := store.CreateOrGet(ctx, desired)
+	if err != nil {
+		t.Fatalf("CreateOrGet() error = %v, want the existing binding", err)
+	}
+	if created {
+		t.Fatal("CreateOrGet() created = true, want false")
+	}
+	if got.WorkloadUID != legacy.WorkloadUID {
+		t.Fatalf("binding = %#v, want the existing binding", got)
+	}
+	if refused == 0 {
+		t.Fatal("adoption was never attempted")
+	}
+}

@@ -52,8 +52,8 @@ func (s *BindingStore) CreateOrGet(ctx context.Context, binding core.Binding) (c
 
 	existing, err := s.getObject(ctx, binding.Namespace, binding.WorkloadUID)
 	if err == nil {
-		parsed, err := bindingFromObject(existing)
-		return parsed, false, err
+		parsed, parseErr := s.existingBinding(ctx, existing, binding.NodeName)
+		return parsed, false, parseErr
 	}
 	if !apierrors.IsNotFound(err) {
 		return core.Binding{}, false, err
@@ -68,7 +68,7 @@ func (s *BindingStore) CreateOrGet(ctx context.Context, binding core.Binding) (c
 		if getErr != nil {
 			return core.Binding{}, false, getErr
 		}
-		parsed, parseErr := bindingFromObject(existing)
+		parsed, parseErr := s.existingBinding(ctx, existing, binding.NodeName)
 		return parsed, false, parseErr
 	}
 	if err != nil {
@@ -189,6 +189,47 @@ func (s *BindingStore) CompleteDelete(ctx context.Context, namespace string, wor
 		return err
 	}
 	return nil
+}
+
+// existingBinding reads a binding this store did not just create, and records
+// nodeName on it when it names no node yet. A release that did not track the
+// node wrote such a binding: the dangling check skips it, so the remote of a
+// Pod force-deleted later would keep billing, and the Pod this node holds names
+// the owner. Recording it is best effort, because failing here would stop the
+// Pod from being created and the binding is then no worse off than before.
+func (s *BindingStore) existingBinding(ctx context.Context, object *unstructured.Unstructured, nodeName string) (core.Binding, error) {
+	parsed, err := bindingFromObject(object)
+	if err != nil {
+		return core.Binding{}, err
+	}
+	if parsed.NodeName != "" || nodeName == "" {
+		return parsed, nil
+	}
+	adopted, err := s.adoptNodeName(ctx, object, nodeName)
+	if err != nil {
+		return parsed, nil
+	}
+	return adopted, nil
+}
+
+// adoptNodeName records the node of a binding that has none. It writes the
+// object the caller already read, so a status written in between makes the
+// write conflict rather than go back; the next sync adopts the binding instead.
+// It updates rather than patches because the controller's role grants update.
+func (s *BindingStore) adoptNodeName(ctx context.Context, object *unstructured.Unstructured, nodeName string) (core.Binding, error) {
+	updated := object.DeepCopy()
+	annotations := updated.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[AnnotationNodeName] = nodeName
+	updated.SetAnnotations(annotations)
+
+	out, err := s.resource(updated.GetNamespace()).Update(ctx, updated, metav1.UpdateOptions{})
+	if err != nil {
+		return core.Binding{}, err
+	}
+	return bindingFromObject(out)
 }
 
 func (s *BindingStore) getObject(ctx context.Context, namespace string, workloadUID string) (*unstructured.Unstructured, error) {
