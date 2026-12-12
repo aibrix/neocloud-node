@@ -42,8 +42,9 @@ const (
 )
 
 const (
-	MarketTypeOnDemand = "on-demand"
-	MarketTypeSpot     = "spot"
+	MarketTypeOnDemand      = "on-demand"
+	MarketTypeSpot          = "spot"
+	MarketTypeSpotPreferred = "spot-preferred"
 )
 
 type PodSpec struct {

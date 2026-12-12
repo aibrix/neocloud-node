@@ -14,9 +14,10 @@ import (
 type Market string
 
 const (
-	MarketOnDemand Market = "on-demand"
-	MarketSpot     Market = "spot"
-	MarketEither   Market = "either"
+	MarketOnDemand      Market = "on-demand"
+	MarketSpot          Market = "spot"
+	MarketEither        Market = "either"
+	MarketSpotPreferred Market = "spot-preferred"
 )
 
 type Capability string
@@ -222,6 +223,11 @@ func (p Planner) Plan(intent Intent, offers []Offer, policy Policy) (Decision, e
 	sort.SliceStable(matches, func(i, j int) bool {
 		left := matches[i]
 		right := matches[j]
+		if intent.Market == MarketSpotPreferred {
+			if marketPreferenceRank(left.Market) != marketPreferenceRank(right.Market) {
+				return marketPreferenceRank(left.Market) < marketPreferenceRank(right.Market)
+			}
+		}
 		if providerRank(left.Provider, policy.ProviderOrder) != providerRank(right.Provider, policy.ProviderOrder) {
 			return providerRank(left.Provider, policy.ProviderOrder) < providerRank(right.Provider, policy.ProviderOrder)
 		}
@@ -356,10 +362,17 @@ func blockedOffer(offer Offer, blocked []BlockedOffer, now time.Time) (BlockedOf
 }
 
 func marketMatches(intent Market, offer Market) bool {
-	if intent == "" || intent == MarketEither {
+	if intent == "" || intent == MarketEither || intent == MarketSpotPreferred {
 		return true
 	}
 	return intent == offer
+}
+
+func marketPreferenceRank(market Market) int {
+	if market == MarketSpot {
+		return 0
+	}
+	return 1
 }
 
 func riskAdjustedCost(offer Offer, intent Intent) float64 {
