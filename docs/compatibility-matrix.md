@@ -54,28 +54,34 @@ Unsupported fields must fail with a stable `UnsupportedSpecError` code and field
 The controller never recreates a remote workload in place. What happens when
 the container exits depends on the provider and on `restartPolicy`.
 
-RunPod restarts an exited container in place and keeps reporting the Pod as
-running. The controller notices the restart when RunPod's `restarts.count`
-increases, and:
+On RunPod the controller creates the remote workload with the Pod's
+`restartPolicy` as RunPod's `restarts.policy`, so RunPod applies it to the
+container:
 
-- with `Always`, keeps the Pod `Running` and increments the container's
-  `restartCount`, as kubelet would, and records a `ContainerRestarted` event;
-- with `Never` or `OnFailure`, stops the remote workload so that the command
-  does not run again, and reports the Pod as `Failed` with reason
-  `ContainerExited`. Because the exit code is unknown, a Pod whose command
-  succeeded is reported as `Failed` too.
+- with `Always`, RunPod restarts the exited container in place. The Pod stays
+  `Running`, and the container's `restartCount` follows RunPod's
+  `restarts.count`, as kubelet would, with a `ContainerRestarted` event;
+- with `OnFailure`, RunPod restarts the container after a non-zero exit, which
+  is counted the same way, and stops it after exit code 0;
+- with `Never`, RunPod stops the container when it exits.
 
-RunPod updates the count a few seconds after the exit, so the restart is
-noticed that long plus one status sync interval after it happens. The reported
-uptime is not used, because it can go backwards while the same container keeps
-running. The command may
-run again during that time before it is stopped, so batch commands should
-tolerate a partial second run. When a provider cannot report restarts,
+When RunPod stops the container because of the policy, it reports the exit
+code: the Pod becomes `Succeeded` after exit code 0, and `Failed` with reason
+`Error` and the code in the message otherwise. The container status still
+reports exit code 1 for any failure.
+
+Remote workloads created before the policy was passed run with RunPod's
+default `ALWAYS`. For those, a restart of a `Never` or `OnFailure` Pod stops the
+remote workload and fails the Pod with reason `ContainerExited`, because the
+exit code is unknown. RunPod updates `restarts.count` a few seconds after the
+exit, so the command may run again during that time before it is stopped.
+The reported uptime is not used, because it can go backwards while the same
+container keeps running. When a provider cannot report restarts,
 an exited container is reported only if the provider reports the workload as
 stopped or failed.
 
-When the remote workload itself stops or fails, for example RunPod `EXITED`,
-the Pod is reported as `Failed`:
+When the remote workload itself stops or fails without a known exit code, for
+example RunPod `EXITED` after a stop, the Pod is reported as `Failed`:
 
 - A Deployment's ReplicaSet treats the `Failed` Pod as inactive and creates a
   replacement Pod. The replacement gets a new remote workload, so it pulls the

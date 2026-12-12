@@ -27,6 +27,18 @@ type createPodRequest struct {
 	DataCenterIDs []string          `json:"dataCenterIds,omitempty"`
 	Registry      string            `json:"registry,omitempty"`
 	Mounts        *podMounts        `json:"mounts,omitempty"`
+	Restarts      *podRestarts      `json:"restarts,omitempty"`
+}
+
+type podRestarts struct {
+	Policy string `json:"policy"`
+}
+
+// runpodRestartPolicies maps a Pod restartPolicy to the one RunPod applies to
+// the container. Always is RunPod's default and is not sent.
+var runpodRestartPolicies = map[string]string{
+	string(core.RestartPolicyNever):     "NEVER",
+	string(core.RestartPolicyOnFailure): "ON_FAILURE",
 }
 
 type podGPU struct {
@@ -74,6 +86,9 @@ func newCreatePodRequest(name string, request core.WorkloadRequest) (createPodRe
 		TemplateID:    providerHint(request, core.AnnotationRunPodTemplateID),
 		DataCenterIDs: splitCSV(providerHint(request, core.AnnotationRunPodDataCenterIDs)),
 		Registry:      providerHint(request, core.AnnotationRunPodRegistryAuthID),
+	}
+	if policy, ok := runpodRestartPolicies[request.RestartPolicy]; ok {
+		payload.Restarts = &podRestarts{Policy: policy}
 	}
 	if payload.TemplateID == "" {
 		// v1 defaulted the container disk to 50 GB. v2 deployments need an

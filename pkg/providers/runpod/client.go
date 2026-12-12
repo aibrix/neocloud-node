@@ -284,7 +284,9 @@ type podResponse struct {
 	DataCenterID string    `json:"dataCenterId"`
 	Mounts       podMounts `json:"mounts"`
 	Restarts     *struct {
-		Count int `json:"count"`
+		Count        int    `json:"count"`
+		Policy       string `json:"policy"`
+		LastExitCode *int   `json:"lastExitCode"`
 	} `json:"restarts"`
 	Runtime *struct {
 		Uptime int64 `json:"uptime"`
@@ -320,8 +322,37 @@ func remoteFromPod(pod podResponse, idempotencyKey string, request core.Workload
 	}
 	if pod.Restarts != nil {
 		remote.ContainerRestarts = pod.Restarts.Count
+		remote.ContainerRestartPolicy = restartPolicyFromRunPod(pod.Restarts.Policy)
+		applyExitCode(&remote, pod)
 	}
 	return remote
+}
+
+func restartPolicyFromRunPod(policy string) core.RestartPolicy {
+	if policy == "ALWAYS" {
+		return core.RestartPolicyAlways
+	}
+	for podPolicy, runpodPolicy := range runpodRestartPolicies {
+		if runpodPolicy == policy {
+			return core.RestartPolicy(podPolicy)
+		}
+	}
+	return ""
+}
+
+// applyExitCode reports how the container ended when RunPod stopped it
+// because of its restart policy. With ALWAYS an EXITED pod was stopped by
+// someone, so its last exit code does not describe the workload.
+func applyExitCode(remote *core.RemoteResource, pod podResponse) {
+	if pod.Status != "EXITED" || pod.Restarts.LastExitCode == nil || pod.Restarts.Policy == "ALWAYS" || remote.ContainerRestartPolicy == "" {
+		return
+	}
+	code := *pod.Restarts.LastExitCode
+	if code == 0 {
+		remote.Phase, remote.StatusReason, remote.StatusMessage = core.RemoteSucceeded, "Completed", "the container exited with code 0"
+		return
+	}
+	remote.Phase, remote.StatusReason, remote.StatusMessage = core.RemoteFailed, "Error", fmt.Sprintf("the container exited with code %d", code)
 }
 
 func requestWithPodShape(request core.WorkloadRequest, pod podResponse) core.WorkloadRequest {

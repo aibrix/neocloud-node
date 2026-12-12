@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -709,5 +710,40 @@ func assertPayloadStringSlice(t *testing.T, payload map[string]any, key string, 
 		if raw[idx] != want[idx] {
 			t.Fatalf("%s[%d] = %#v, want %q", key, idx, raw[idx], want[idx])
 		}
+	}
+}
+
+// Measured on 2026-12-12: with restarts.policy NEVER or ON_FAILURE, RunPod
+// stops the container itself and reports EXITED with the real exit code.
+func TestClientGetReportsExitCodeWhenRunPodAppliesRestartPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, body string
+		wantPhase  core.RemotePhase
+		wantReason string
+		wantPolicy string
+	}{
+		{"never, exit 0", `{"status":"EXITED","restarts":{"policy":"NEVER","count":0,"lastExitCode":0}}`, core.RemoteSucceeded, "Completed", "Never"},
+		{"never, exit 3", `{"status":"EXITED","restarts":{"policy":"NEVER","count":0,"lastExitCode":3}}`, core.RemoteFailed, "Error", "Never"},
+		{"on failure, gave up", `{"status":"EXITED","restarts":{"policy":"ON_FAILURE","count":2,"lastExitCode":3}}`, core.RemoteFailed, "Error", "OnFailure"},
+		{"always, stopped", `{"status":"EXITED","restarts":{"policy":"ALWAYS","count":1,"lastExitCode":0}}`, core.RemoteFailed, ReasonRemoteExited, "Always"},
+		{"on failure, running", `{"status":"RUNNING","restarts":{"policy":"ON_FAILURE","count":1,"lastExitCode":3}}`, core.RemoteRunning, "", "OnFailure"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			remote, err := NewClient(Config{BaseURL: server.URL + "/v2"}).Get(context.Background(), "runpod-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if remote.Phase != tt.wantPhase || remote.StatusReason != tt.wantReason || string(remote.ContainerRestartPolicy) != tt.wantPolicy {
+				t.Fatalf("phase=%s reason=%q policy=%q, want %s/%q/%q", remote.Phase, remote.StatusReason, remote.ContainerRestartPolicy, tt.wantPhase, tt.wantReason, tt.wantPolicy)
+			}
+			if tt.wantReason == "Error" && !strings.Contains(remote.StatusMessage, "code 3") {
+				t.Fatalf("message = %q, want the exit code", remote.StatusMessage)
+			}
+		})
 	}
 }

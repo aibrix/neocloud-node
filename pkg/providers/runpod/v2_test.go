@@ -212,3 +212,29 @@ func TestCreateSurfacesRecoveryConflict(t *testing.T) {
 		t.Fatalf("error=%v, want recovery conflict", err)
 	}
 }
+
+func TestCreateMapsRestartPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		policy string
+		want   string
+	}{
+		{"Never", `{"policy":"NEVER"}`},
+		{"OnFailure", `{"policy":"ON_FAILURE"}`},
+		{"Always", ``},
+		{"", ``},
+	} {
+		payload, err := newCreatePodRequest("test", core.WorkloadRequest{GPUType: "NVIDIA A40", GPUCount: 1, RestartPolicy: tt.policy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if payload.Restarts != nil {
+			raw, _ := json.Marshal(payload.Restarts)
+			got = string(raw)
+		}
+		if got != tt.want {
+			t.Fatalf("restartPolicy %q: restarts = %s, want %s", tt.policy, got, tt.want)
+		}
+	}
+}
