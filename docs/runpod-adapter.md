@@ -100,6 +100,11 @@ uptime. Failed GETs are returned as errors rather than hidden by a second,
 optional runtime request. List responses have null runtime; they cannot supply
 endpoint data.
 
+`Create` sends the Pod's `restartPolicy` as `restarts.policy`: `Never` as
+`NEVER`, `OnFailure` as `ON_FAILURE`; `Always` is RunPod's default and is not
+sent. When `Get` sees `EXITED` with `NEVER` or `ON_FAILURE`, it reports
+`restarts.lastExitCode`: 0 as succeeded, anything else as failed with the code.
+
 The lifecycle detects a container restarted in place when `restarts.count`
 exceeds the count recorded on the binding. The uptime is only recorded: RunPod
 can report a lower uptime for the same container. See

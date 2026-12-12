@@ -231,3 +231,47 @@ func TestUptimeGoingBackwardsWithoutRestartIsNotAnExit(t *testing.T) {
 		t.Fatalf("stop count = %d, want 0", got)
 	}
 }
+
+// When the provider applies OnFailure itself, a restart after a failed run is
+// what kubelet would do: it is counted and the remote keeps running.
+func TestRestartIsOnlyCountedWhenProviderAppliesOnFailure(t *testing.T) {
+	t.Parallel()
+
+	provider := NewFakeProvider("runpod")
+	service, _, binding := newRestartTestService(t, provider, RestartPolicyOnFailure)
+	if err := provider.SetContainerRestartPolicy(binding.RemoteID, RestartPolicyOnFailure); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := syncWithRestarts(t, service, provider, binding.RemoteID, 1)
+	if err != nil {
+		t.Fatalf("SyncStatus() error = %v", err)
+	}
+	if synced.Phase != BindingRunning || synced.RestartCount != 1 || provider.StopCount() != 0 {
+		t.Fatalf("binding = %s restarts=%d stops=%d, want Running/1/0", synced.Phase, synced.RestartCount, provider.StopCount())
+	}
+}
+
+// The remote can restart and then stop between two syncs; its last restart
+// count is still reported.
+func TestRestartCountIsKeptWhenAppliedPolicyEndsTheRemote(t *testing.T) {
+	t.Parallel()
+
+	provider := NewFakeProvider("runpod")
+	service, _, binding := newRestartTestService(t, provider, RestartPolicyOnFailure)
+	if err := provider.SetContainerRestartPolicy(binding.RemoteID, RestartPolicyOnFailure); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetContainerRestarts(binding.RemoteID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetStatus(binding.RemoteID, RemoteFailed, "Error", "the container exited with code 3"); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := service.SyncStatus(context.Background(), "default", "pod-restart")
+	if err != nil {
+		t.Fatalf("SyncStatus() error = %v", err)
+	}
+	if synced.Phase != BindingFailed || synced.RestartCount != 2 || provider.StopCount() != 0 {
+		t.Fatalf("binding = %s restarts=%d stops=%d, want Failed/2/0", synced.Phase, synced.RestartCount, provider.StopCount())
+	}
+}

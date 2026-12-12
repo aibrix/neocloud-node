@@ -276,14 +276,24 @@ const (
 // handleContainerRestart applies the Pod restartPolicy when the provider
 // reports that it restarted the container in place, that is when its restart
 // count exceeds the one recorded on the binding. The reported uptime is not
-// used: RunPod's can go backwards without a restart. With Always that matches
-// kubelet and is only counted. With Never or OnFailure the original command
-// has finished; the controller stops the remote workload so that it does not
-// run again, and fails the Pod. The exit code is not known, so the Pod cannot
-// be reported as Succeeded. The restart is recorded only after the stop
+// used: RunPod's can go backwards without a restart. With Always, or when the
+// provider applies the Pod's restartPolicy itself, that matches kubelet and is
+// only counted. Otherwise, with Never or OnFailure, the original command has
+// finished; the controller stops the remote workload so that it does not run
+// again, and fails the Pod. The exit code is not known, so the Pod cannot be
+// reported as Succeeded. The restart is recorded only after the stop
 // succeeds, and a failed stop is retried on the next sync.
 func handleContainerRestart(ctx context.Context, provider ProviderAdapter, binding *Binding, remote RemoteResource) error {
-	if binding == nil || remote.Phase != RemoteRunning {
+	if binding == nil {
+		return nil
+	}
+	policy := binding.Request.RestartPolicy
+	providerApplies := remote.ContainerRestartPolicy != "" && string(remote.ContainerRestartPolicy) == policy
+	if remote.Phase != RemoteRunning {
+		// The remote may have restarted and stopped since the last sync.
+		if providerApplies && remote.ContainerRestarts > binding.RestartCount {
+			binding.RestartCount = remote.ContainerRestarts
+		}
 		return nil
 	}
 	if remote.ContainerUptime > 0 {
@@ -293,7 +303,7 @@ func handleContainerRestart(ctx context.Context, provider ProviderAdapter, bindi
 		return nil
 	}
 
-	if binding.Request.RestartPolicy == string(RestartPolicyAlways) {
+	if policy == string(RestartPolicyAlways) || providerApplies {
 		binding.RestartCount = remote.ContainerRestarts
 		return nil
 	}

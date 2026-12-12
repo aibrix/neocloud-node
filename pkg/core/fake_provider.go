@@ -49,6 +49,9 @@ type RemoteResource struct {
 	// ContainerRestarts counts how often the provider restarted the exited
 	// container in place.
 	ContainerRestarts int
+	// ContainerRestartPolicy is the restart policy the provider itself applies
+	// to the container, or empty when unknown.
+	ContainerRestartPolicy RestartPolicy
 }
 
 type ProviderAdapter interface {
@@ -234,6 +237,21 @@ func (p *FakeProvider) StopCount() int {
 	defer p.mu.RUnlock()
 
 	return p.stopCount
+}
+
+// SetContainerRestartPolicy changes the restart policy the fake provider applies.
+func (p *FakeProvider) SetContainerRestartPolicy(remoteID string, policy RestartPolicy) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	remote, ok := p.byID[remoteID]
+	if !ok {
+		return ErrRemoteNotFound
+	}
+	remote.ContainerRestartPolicy = policy
+	p.byID[remoteID] = remote
+	p.byKey[remote.IdempotencyKey] = remote
+	return nil
 }
 
 // SetContainerRestarts changes how often the fake container was restarted.
