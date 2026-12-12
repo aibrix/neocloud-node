@@ -448,6 +448,90 @@ func TestClientListOffersMapsCatalogAndOfferHints(t *testing.T) {
 	}
 }
 
+func TestClientListOffersPreservesPartialMarketResults(t *testing.T) {
+	t.Parallel()
+
+	t.Run("second market fails", func(t *testing.T) {
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			if requests == 2 {
+				http.Error(w, `{"error":"rate_limited"}`, http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(`{"offers":[{"id":71,"gpu_name":"GTX 1080","num_gpus":1,"gpu_ram":8,"dph_total":0.05,"machine_id":8,"verified":true,"geolocation":"US"}]}`))
+		}))
+		defer server.Close()
+
+		client := NewClient(Config{BaseURL: server.URL, V1BaseURL: server.URL, APIKey: "token"})
+		offers, err := client.ListOffers(context.Background(), burstresource.Intent{GPUCount: 1, Market: burstresource.MarketEither})
+		if err != nil {
+			t.Fatalf("ListOffers() error = %v, want partial on-demand offers", err)
+		}
+		if len(offers) != 1 || offers[0].Market != burstresource.MarketOnDemand {
+			t.Fatalf("offers = %#v, want 1 on-demand offer", offers)
+		}
+	})
+
+	t.Run("first market fails", func(t *testing.T) {
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			if requests == 1 {
+				http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{"offers":[{"id":72,"gpu_name":"GTX 1080","num_gpus":1,"gpu_ram":8,"min_bid":0.03,"machine_id":9,"verified":true,"geolocation":"US"}]}`))
+		}))
+		defer server.Close()
+
+		client := NewClient(Config{BaseURL: server.URL, V1BaseURL: server.URL, APIKey: "token"})
+		offers, err := client.ListOffers(context.Background(), burstresource.Intent{GPUCount: 1, Market: burstresource.MarketEither})
+		if err != nil {
+			t.Fatalf("ListOffers() error = %v, want partial spot offers", err)
+		}
+		if len(offers) != 1 || offers[0].Market != burstresource.MarketSpot {
+			t.Fatalf("offers = %#v, want 1 spot offer", offers)
+		}
+	})
+
+	t.Run("both markets fail", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"error":"rate_limited"}`, http.StatusTooManyRequests)
+		}))
+		defer server.Close()
+
+		client := NewClient(Config{BaseURL: server.URL, V1BaseURL: server.URL, APIKey: "token"})
+		if _, err := client.ListOffers(context.Background(), burstresource.Intent{GPUCount: 1, Market: burstresource.MarketEither}); err == nil {
+			t.Fatal("ListOffers() error = nil, want error when all markets fail")
+		}
+	})
+
+	t.Run("context canceled during second market", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			if requests == 1 {
+				_, _ = w.Write([]byte(`{"offers":[{"id":71,"gpu_name":"GTX 1080","num_gpus":1,"gpu_ram":8,"dph_total":0.05,"machine_id":8,"verified":true,"geolocation":"US"}]}`))
+				return
+			}
+			cancel()
+			<-done
+		}))
+		defer server.Close()
+		defer close(done)
+
+		client := NewClient(Config{BaseURL: server.URL, V1BaseURL: server.URL, APIKey: "token"})
+		if _, err := client.ListOffers(ctx, burstresource.Intent{GPUCount: 1, Market: burstresource.MarketEither}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ListOffers() error = %v, want context.Canceled", err)
+		}
+	})
+}
+
 func assertLabelFilter(t *testing.T, query url.Values, want string) {
 	t.Helper()
 	var filters map[string]map[string][]string
