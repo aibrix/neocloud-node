@@ -1116,3 +1116,30 @@ func TestRemoteEndpointsWithoutPodClientOnlySetPodIP(t *testing.T) {
 		t.Fatalf("pod IP = %q, want first IP endpoint 203.0.113.10", status.PodIP)
 	}
 }
+
+func TestPodReportsTheProviderExitCode(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	adapter := core.NewFakeProvider("runpod")
+	provider := newTestProvider(t, adapter)
+	pod := gpuPod("exit-code", "uid-exit-code")
+	if err := provider.CreatePod(ctx, pod); err != nil {
+		t.Fatalf("CreatePod() error = %v", err)
+	}
+	binding, err := provider.lifecycle.SyncStatus(ctx, "default", "uid-exit-code")
+	if err != nil {
+		t.Fatalf("SyncStatus() setup error = %v", err)
+	}
+	if err := adapter.SetExitCode(binding.RemoteID, 3); err != nil {
+		t.Fatal(err)
+	}
+	status, err := provider.GetPodStatus(ctx, "default", "exit-code")
+	if err != nil {
+		t.Fatalf("GetPodStatus() error = %v", err)
+	}
+	terminated := status.ContainerStatuses[0].State.Terminated
+	if status.Phase != corev1.PodFailed || terminated == nil || terminated.ExitCode != 3 {
+		t.Fatalf("phase=%s terminated=%#v, want Failed with exit code 3", status.Phase, terminated)
+	}
+}

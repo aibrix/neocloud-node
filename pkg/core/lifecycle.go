@@ -150,6 +150,10 @@ func (s *LifecycleService) EnsureCreatedWithFallbackObserver(ctx context.Context
 
 	binding.RemoteID = remote.ID
 	binding.Phase = bindingPhaseFromRemote(remote.Phase)
+	if remote.ExitCode != nil {
+		// Recovery after a create error can find a remote that already ended.
+		binding.ExitCode = remote.ExitCode
+	}
 	binding.Placement.Provider = remote.Provider
 	if binding.Placement.Provider == "" {
 		binding.Placement.Provider = request.Provider
@@ -280,6 +284,9 @@ func (s *LifecycleService) syncStatus(ctx context.Context, namespace string, wor
 	binding.Phase = bindingPhaseFromRemote(remote.Phase)
 	recordStartedAt(&binding, s.now())
 	recordRemoteFailure(&binding, remote)
+	if remote.ExitCode != nil {
+		binding.ExitCode = remote.ExitCode
+	}
 	recordRemoteCost(&binding, remote)
 	recordRemoteEndpoints(&binding, remote)
 	if err := handleContainerRestart(ctx, provider, &binding, remote); err != nil {

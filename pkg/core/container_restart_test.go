@@ -275,3 +275,49 @@ func TestRestartCountIsKeptWhenAppliedPolicyEndsTheRemote(t *testing.T) {
 		t.Fatalf("binding = %s restarts=%d stops=%d, want Failed/2/0", synced.Phase, synced.RestartCount, provider.StopCount())
 	}
 }
+
+func TestExitCodeReportedByTheProviderIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	provider := NewFakeProvider("runpod")
+	service, store, binding := newRestartTestService(t, provider, RestartPolicyNever)
+	if err := provider.SetExitCode(binding.RemoteID, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SyncStatus(context.Background(), "default", "pod-restart"); err != nil {
+		t.Fatalf("SyncStatus() error = %v", err)
+	}
+	stored, err := store.GetByWorkloadUID(context.Background(), "default", "pod-restart")
+	if err != nil || stored.ExitCode == nil || *stored.ExitCode != 3 || stored.Phase != BindingFailed {
+		t.Fatalf("stored exit code = %v phase=%s err=%v, want 3/Failed", stored.ExitCode, stored.Phase, err)
+	}
+}
+
+// endedOnCreate stands for a create whose recovery finds a remote that has
+// already ended, as RunPod's FindByExternalName can.
+type endedOnCreate struct {
+	*FakeProvider
+	code int
+}
+
+func (p *endedOnCreate) Create(ctx context.Context, key string, request WorkloadRequest) (RemoteResource, error) {
+	remote, err := p.FakeProvider.Create(ctx, key, request)
+	if err != nil {
+		return remote, err
+	}
+	if err := p.FakeProvider.SetExitCode(remote.ID, p.code); err != nil {
+		return RemoteResource{}, err
+	}
+	return p.FakeProvider.Get(ctx, remote.ID)
+}
+
+func TestExitCodeOfARemoteThatEndedDuringCreateIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	provider := &endedOnCreate{FakeProvider: NewFakeProvider("runpod"), code: 3}
+	_, store, _ := newRestartTestService(t, provider, RestartPolicyNever)
+	stored, err := store.GetByWorkloadUID(context.Background(), "default", "pod-restart")
+	if err != nil || stored.ExitCode == nil || *stored.ExitCode != 3 {
+		t.Fatalf("stored exit code = %v err=%v, want 3", stored.ExitCode, err)
+	}
+}

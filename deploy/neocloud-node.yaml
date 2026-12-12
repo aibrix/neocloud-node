@@ -121,6 +121,10 @@ spec:
                       type: string
                   type: object
                 type: array
+              exitCode:
+                description: Exit code the provider reported for the ended container.
+                  Absent when unknown.
+                type: integer
               lastError:
                 type: string
               phase:

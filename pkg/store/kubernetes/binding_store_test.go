@@ -379,3 +379,29 @@ func TestNodeNamePersistsAcrossStatusUpdates(t *testing.T) {
 		t.Fatalf("NodeName = %q, want neocloud-node", got.NodeName)
 	}
 }
+
+func TestExitCodeRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	store := newTestBindingStore()
+	binding := testBinding()
+
+	created, _, err := store.CreateOrGet(ctx, binding)
+	if err != nil {
+		t.Fatalf("CreateOrGet() error = %v", err)
+	}
+	if created.ExitCode != nil {
+		t.Fatalf("new binding exit code = %d, want unset", *created.ExitCode)
+	}
+	for _, code := range []int{0, 3} {
+		created.ExitCode = &code
+		updated, err := store.Update(ctx, created)
+		if err != nil {
+			t.Fatalf("Update() error = %v", err)
+		}
+		got, err := store.GetByWorkloadUID(ctx, binding.Namespace, binding.WorkloadUID)
+		if err != nil || got.ExitCode == nil || *got.ExitCode != code {
+			t.Fatalf("exit code = %v, %v; want %d", got.ExitCode, err, code)
+		}
+		created = updated
+	}
+}

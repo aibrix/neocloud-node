@@ -133,6 +133,9 @@ spec:
                 restartCount:
                   description: Container restarts performed in place by the provider.
                   type: integer
+                exitCode:
+                  description: Exit code the provider reported for the ended container. Absent when unknown.
+                  type: integer
                 endpoints:
                   description: Public addresses of published container ports.
                   type: array

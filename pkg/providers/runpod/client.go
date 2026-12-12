@@ -348,6 +348,7 @@ func applyExitCode(remote *core.RemoteResource, pod podResponse) {
 		return
 	}
 	code := *pod.Restarts.LastExitCode
+	remote.ExitCode = &code
 	if code == 0 {
 		remote.Phase, remote.StatusReason, remote.StatusMessage = core.RemoteSucceeded, "Completed", "the container exited with code 0"
 		return

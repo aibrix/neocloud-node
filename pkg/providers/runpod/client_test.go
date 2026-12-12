@@ -744,6 +744,10 @@ func TestClientGetReportsExitCodeWhenRunPodAppliesRestartPolicy(t *testing.T) {
 			if tt.wantReason == "Error" && !strings.Contains(remote.StatusMessage, "code 3") {
 				t.Fatalf("message = %q, want the exit code", remote.StatusMessage)
 			}
+			wantCode := map[string]int{"Completed": 0, "Error": 3}
+			if code, ok := wantCode[tt.wantReason]; ok != (remote.ExitCode != nil) || (ok && *remote.ExitCode != code) {
+				t.Fatalf("exit code = %v, want %v (known=%v)", remote.ExitCode, code, ok)
+			}
 		})
 	}
 }

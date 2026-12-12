@@ -662,7 +662,11 @@ func podWithBindingStatus(pod *corev1.Pod, binding core.Binding) *corev1.Pod {
 	out.Status.Conditions = podConditions(phase, reason, message)
 	out.Status.ContainerStatuses = containerStatuses(out.Spec.Containers, phase, now, reason, message)
 	for index := range out.Status.ContainerStatuses {
-		out.Status.ContainerStatuses[index].RestartCount = int32(binding.RestartCount)
+		status := &out.Status.ContainerStatuses[index]
+		status.RestartCount = int32(binding.RestartCount)
+		if status.State.Terminated != nil && binding.ExitCode != nil {
+			status.State.Terminated.ExitCode = int32(*binding.ExitCode)
+		}
 	}
 	applyEndpointAddress(&out.Status, binding.Endpoints)
 	return out
