@@ -128,7 +128,74 @@ type UnavailableError struct {
 }
 
 func (e *UnavailableError) Error() string {
-	return fmt.Sprintf("no resource offer available; rejected=%d", len(e.Rejected))
+	if len(e.Rejected) == 0 {
+		return "no resource offer available; rejected=0"
+	}
+	type reasonSummary struct {
+		reason  string
+		count   int
+		message string
+	}
+	byReason := make(map[string]*reasonSummary, len(e.Rejected))
+	for _, rejected := range e.Rejected {
+		reason := strings.TrimSpace(string(rejected.Reason))
+		if reason == "" {
+			reason = "Unknown"
+		}
+		summary, ok := byReason[reason]
+		if !ok {
+			summary = &reasonSummary{reason: reason}
+			byReason[reason] = summary
+		}
+		summary.count++
+		if summary.message == "" {
+			summary.message = truncateRejectionMessage(strings.TrimSpace(rejected.Message), 120)
+		}
+	}
+	summaries := make([]reasonSummary, 0, len(byReason))
+	for _, summary := range byReason {
+		summaries = append(summaries, *summary)
+	}
+	sort.Slice(summaries, func(i, j int) bool {
+		if summaries[i].count != summaries[j].count {
+			return summaries[i].count > summaries[j].count
+		}
+		return summaries[i].reason < summaries[j].reason
+	})
+
+	const maxReasons = 3
+	limit := len(summaries)
+	if limit > maxReasons {
+		limit = maxReasons
+	}
+	parts := make([]string, 0, limit+1)
+	includeMessage := len(summaries) <= 2
+	for _, summary := range summaries[:limit] {
+		if includeMessage && summary.message != "" {
+			parts = append(parts, fmt.Sprintf("%s=%d: %s", summary.reason, summary.count, summary.message))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s=%d", summary.reason, summary.count))
+		}
+	}
+	if len(summaries) > maxReasons {
+		parts = append(parts, fmt.Sprintf("+%d more", len(summaries)-maxReasons))
+	}
+	sep := ", "
+	if includeMessage {
+		sep = "; "
+	}
+	return fmt.Sprintf("no resource offer available; rejected=%d (%s)", len(e.Rejected), strings.Join(parts, sep))
+}
+
+func truncateRejectionMessage(message string, maxRunes int) string {
+	if maxRunes <= 3 {
+		return message
+	}
+	runes := []rune(message)
+	if len(runes) <= maxRunes {
+		return message
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 type Planner struct {
