@@ -49,6 +49,7 @@ type Config struct {
 	Transformer      PodTransformer
 	LaunchGuard      *core.LaunchGuard
 	NodeName         string
+	ClusterID        string
 	EventRecorder    EventRecorder
 	// PodClient publishes endpoints and validates persisted Pods during cleanup.
 	// It is required when TerminalCleanupDelay is enabled.
@@ -102,6 +103,7 @@ func NewProvider(config Config) (*Provider, error) {
 	options := []core.LifecycleOption{
 		core.WithTerminalCleanupDelay(config.TerminalCleanupDelay),
 		core.WithCreateRetryWindow(config.CreateRetryWindow),
+		core.WithClusterID(config.ClusterID),
 	}
 	if config.LaunchGuard != nil {
 		options = append(options, core.WithLaunchGuard(*config.LaunchGuard))

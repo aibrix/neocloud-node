@@ -9,11 +9,34 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/aibrix/neocloud-node/pkg/core"
 	burstresource "github.com/aibrix/neocloud-node/pkg/resource"
 )
+
+func TestManagedResourceNamePreservesClusterTagAndDistinctUIDs(t *testing.T) {
+	t.Parallel()
+
+	namespace := strings.Repeat("n", 34)
+	client := NewClient(Config{})
+	first := client.ManagedResourceName(core.ManagedIdempotencyKey("cluster-a", namespace, "11111111-1111-1111-1111-111111111111"))
+	second := client.ManagedResourceName(core.ManagedIdempotencyKey("cluster-a", namespace, "22222222-2222-2222-2222-222222222222"))
+	if len(first) > maximumExternalNameLength || len(second) > maximumExternalNameLength {
+		t.Fatalf("external names exceed Vast limit: %q and %q", first, second)
+	}
+	if first == second {
+		t.Fatalf("different Pod UIDs collided on Vast name %q", first)
+	}
+	wantTag := core.ClusterTag("cluster-a")
+	if got := core.ClusterTagFromExternalName(first); got != wantTag {
+		t.Fatalf("ClusterTagFromExternalName(%q) = %q, want %q", first, got, wantTag)
+	}
+	if got := core.ClusterTagFromExternalName(second); got != wantTag {
+		t.Fatalf("ClusterTagFromExternalName(%q) = %q, want %q", second, got, wantTag)
+	}
+}
 
 func TestClientCreateSearchesAndRentsCheapestMatchingOffer(t *testing.T) {
 	t.Parallel()

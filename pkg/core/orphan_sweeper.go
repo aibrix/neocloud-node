@@ -27,12 +27,18 @@ type OrphanSweeper struct {
 	DryRun   bool
 	// ProviderName scopes binding matches when the store serves multiple providers.
 	ProviderName string
+	// ClusterID scopes deletion to resources tagged with this control plane's
+	// identity. Resources from other clusters or without a cluster tag are
+	// reported but never deleted.
+	ClusterID string
 }
 
 type OrphanSweepReport struct {
 	ObservedRemoteResources int
 	ActiveBindings          int
 	Deferred                int
+	Foreign                 []RemoteResource
+	MissingClusterID        []RemoteResource
 	Orphans                 []RemoteResource
 	Deleted                 []RemoteResource
 	DeleteErrors            []OrphanDeleteError
@@ -91,9 +97,13 @@ func (s OrphanSweeper) Sweep(ctx context.Context) (OrphanSweepReport, error) {
 			}
 			// A create can already be visible remotely while its binding is
 			// unresolved. Any configured provider could be the fallback.
-			workloadKey := idempotencyKey(binding)
-			unresolvedWorkloadKeys[workloadKey] = true
-			unresolvedExternalNames[externalNameFor(workloadKey)] = true
+			for _, workloadKey := range []string{
+				ManagedIdempotencyKey(s.ClusterID, binding.Namespace, binding.WorkloadUID),
+				idempotencyKey(binding),
+			} {
+				unresolvedWorkloadKeys[workloadKey] = true
+				unresolvedExternalNames[externalNameFor(workloadKey)] = true
+			}
 		case s.ProviderName == "" || binding.Placement.Provider == s.ProviderName:
 			boundRemoteIDs[binding.RemoteID] = true
 		case binding.Placement.Provider == "":
@@ -101,6 +111,7 @@ func (s OrphanSweeper) Sweep(ctx context.Context) (OrphanSweepReport, error) {
 		}
 	}
 
+	expectedClusterTag := ClusterTag(s.ClusterID)
 	report.ActiveBindings = len(boundRemoteIDs)
 	var joined error
 	for _, remote := range remotes {
@@ -112,6 +123,19 @@ func (s OrphanSweeper) Sweep(ctx context.Context) (OrphanSweepReport, error) {
 		}
 		if unplacedRemoteIDs[remote.ID] || unresolvedWorkloadKeys[remote.IdempotencyKey] || unresolvedExternalNames[remote.ExternalName] {
 			report.Deferred++
+			continue
+		}
+		remoteTag, tagConflict := remoteClusterTag(remote)
+		if tagConflict {
+			report.Foreign = append(report.Foreign, remote)
+			continue
+		}
+		if remoteTag == "" {
+			report.MissingClusterID = append(report.MissingClusterID, remote)
+			continue
+		}
+		if expectedClusterTag == "" || remoteTag != expectedClusterTag {
+			report.Foreign = append(report.Foreign, remote)
 			continue
 		}
 		report.Orphans = append(report.Orphans, remote)
@@ -134,4 +158,16 @@ func (s OrphanSweeper) Sweep(ctx context.Context) (OrphanSweepReport, error) {
 
 func isManagedRemote(remote RemoteResource) bool {
 	return remote.IdempotencyKey != "" || IsManagedExternalName(remote.ExternalName)
+}
+
+func remoteClusterTag(remote RemoteResource) (string, bool) {
+	nameTag := ClusterTagFromExternalName(remote.ExternalName)
+	keyTag := ClusterTagFromIdempotencyKey(remote.IdempotencyKey)
+	if nameTag != "" && keyTag != "" && nameTag != keyTag {
+		return "", true
+	}
+	if nameTag != "" {
+		return nameTag, false
+	}
+	return keyTag, false
 }

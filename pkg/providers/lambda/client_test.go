@@ -145,6 +145,47 @@ func TestExternalNameKeepsLongNamespaceWorkloadsDistinct(t *testing.T) {
 	if first == second {
 		t.Fatalf("different Pod UIDs produced the same Lambda name %q", first)
 	}
+
+	taggedKey := core.ManagedIdempotencyKey("do-sgp1-dev-cluster", namespace, "11111111-1111-1111-1111-111111111111")
+	taggedName := client.ManagedResourceName(taggedKey)
+	if len(taggedName) > 63 {
+		t.Fatalf("tagged external name exceeds Lambda hostname limit: %q", taggedName)
+	}
+	if got, want := core.ClusterTagFromExternalName(taggedName), core.ClusterTag("do-sgp1-dev-cluster"); got != want {
+		t.Fatalf("ClusterTagFromExternalName(%q) = %q, want %q", taggedName, got, want)
+	}
+}
+
+func TestLaunchPayloadPreservesRunnerWorkloadID(t *testing.T) {
+	t.Parallel()
+
+	client := NewClient(Config{
+		DefaultRegion:       "us-west-1",
+		DefaultInstanceType: "gpu_1x_a10",
+		DefaultSSHKeyNames:  []string{"test-key"},
+		CallbackURL:         "https://controller.example/status",
+	})
+	request := core.WorkloadRequest{Image: "busybox:1.36", GPUCount: 1}
+	for _, tc := range []struct {
+		name           string
+		idempotencyKey string
+		wantWorkloadID string
+	}{
+		{name: "legacy", idempotencyKey: "default/uid-1", wantWorkloadID: "default/uid-1"},
+		{name: "cluster-tagged", idempotencyKey: core.ManagedIdempotencyKey("cluster-a", "default", "uid-1"), wantWorkloadID: "default/uid-1"},
+		{name: "legacy-cid-namespace", idempotencyKey: "cid-0123456789ab/uid-1", wantWorkloadID: "cid-0123456789ab/uid-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := client.launchPayload(tc.idempotencyKey, client.ManagedResourceName(tc.idempotencyKey), request)
+			if err != nil {
+				t.Fatalf("launchPayload() error = %v", err)
+			}
+			want := `\"` + tc.wantWorkloadID + `\"`
+			if !strings.Contains(payload.UserData, tc.wantWorkloadID) && !strings.Contains(payload.UserData, want) {
+				t.Fatalf("UserData did not contain workloadID %q", tc.wantWorkloadID)
+			}
+		})
+	}
 }
 
 func TestClientCreateRecoversDecodeFailureByExternalName(t *testing.T) {

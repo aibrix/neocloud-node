@@ -50,7 +50,8 @@ func TestOrphanSweepDefersDeletionAfterCredentialChange(t *testing.T) {
 			return
 		}
 		p.update("test-new", "")
-		fmt.Fprint(w, `{"pods":[{"id":"orphan","name":"neocloud-node-default-orphan","status":"RUNNING"}],"pagination":{"hasNextPage":false}}`)
+		orphanName := core.ManagedExternalName(core.ManagedIdempotencyKey("cluster-a", "default", "orphan"))
+		fmt.Fprintf(w, `{"pods":[{"id":"orphan","name":%q,"status":"RUNNING"}],"pagination":{"hasNextPage":false}}`, orphanName)
 	}))
 	defer server.Close()
 	p = newCredentialProvider(ProviderRunPod, func(key string) core.ProviderAdapter {
@@ -62,6 +63,7 @@ func TestOrphanSweepDefersDeletionAfterCredentialChange(t *testing.T) {
 		Store:        core.NewMemoryBindingStore(),
 		ProviderName: ProviderRunPod,
 		Provider:     adapter.(core.RemoteResourceCleaner),
+		ClusterID:    "cluster-a",
 	})
 	if err == nil || len(report.Orphans) != 1 || len(report.DeleteErrors) != 1 || len(report.Deleted) != 0 ||
 		core.ClassifyError(report.DeleteErrors[0].Err) != core.ErrorClassTransient {
