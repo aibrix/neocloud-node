@@ -452,6 +452,16 @@ func (s *LifecycleService) EnsureDeleted(ctx context.Context, namespace string, 
 		return err
 	}
 
+	if binding.RemoteID == "" && !RemoteCleanedUp(binding) {
+		// The create may have reached the provider and its ID never been
+		// recorded, for example because the controller stopped in between.
+		// Leaving that remote workload behind would keep billing.
+		if err := s.deleteUnrecordedRemote(ctx, &binding); err != nil {
+			recordDeleteFailure(&binding, err)
+			_ = s.persistBinding(ctx, &binding)
+			return err
+		}
+	}
 	if binding.RemoteID != "" && !RemoteCleanedUp(binding) {
 		provider := s.providerForBinding(binding)
 		if provider == nil {
@@ -655,6 +665,64 @@ func (s *LifecycleService) createCandidates(ctx context.Context, binding Binding
 		})
 	}
 	return candidates, nil
+}
+
+// RemoteFinder is implemented by providers that can find a remote workload by
+// the external name Create derives from the idempotency key.
+type RemoteFinder interface {
+	FindByExternalName(ctx context.Context, name string) (RemoteResource, error)
+}
+
+// deleteUnrecordedRemote looks for a remote workload this binding may have
+// created without recording its ID, and deletes it.
+func (s *LifecycleService) deleteUnrecordedRemote(ctx context.Context, binding *Binding) error {
+	for _, provider := range s.candidateProvidersForCleanup(*binding) {
+		adapter := s.providerFor(provider)
+		finder, ok := adapter.(RemoteFinder)
+		if !ok {
+			continue
+		}
+		namer, ok := adapter.(ManagedResourceNamer)
+		name := ManagedExternalName(idempotencyKey(*binding))
+		if ok {
+			name = namer.ManagedResourceName(idempotencyKey(*binding))
+		}
+		remote, err := finder.FindByExternalName(ctx, name)
+		if err != nil {
+			if errors.Is(err, ErrRemoteNotFound) {
+				continue
+			}
+			return err
+		}
+		if err := adapter.Delete(ctx, remote.ID); err != nil && !errors.Is(err, ErrRemoteNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// candidateProvidersForCleanup lists, without repeats, every provider that may
+// hold a remote workload for this binding. A create is dispatched before its
+// attempt is recorded, and a fallback can land on a provider the binding never
+// names, so every configured provider is searched.
+func (s *LifecycleService) candidateProvidersForCleanup(binding Binding) []string {
+	providers := make([]string, 0, len(binding.Attempts)+len(s.providers)+1)
+	seen := map[string]bool{}
+	add := func(provider string) {
+		if seen[provider] {
+			return
+		}
+		seen[provider] = true
+		providers = append(providers, provider)
+	}
+	for _, attempt := range binding.Attempts {
+		add(attempt.Provider)
+	}
+	add(selectedProvider(binding))
+	for provider := range s.providers {
+		add(provider)
+	}
+	return providers
 }
 
 func (s *LifecycleService) providerForBinding(binding Binding) ProviderAdapter {
