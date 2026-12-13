@@ -24,6 +24,7 @@ type LifecycleService struct {
 	guard                *LaunchGuard
 	candidatePlanner     CreateCandidatePlanner
 	envReader            EnvSourceReader
+	clusterID            string
 }
 
 type LifecycleOption func(*LifecycleService)
@@ -106,6 +107,15 @@ func WithEnvSourceReader(reader EnvSourceReader) LifecycleOption {
 func WithCreateCandidatePlanner(planner CreateCandidatePlanner) LifecycleOption {
 	return func(service *LifecycleService) {
 		service.candidatePlanner = planner
+	}
+}
+
+// WithClusterID embeds a cluster identity tag into workload idempotency keys
+// and external names so the orphan sweeper can distinguish this cluster's
+// remote resources from other control planes sharing the same provider account.
+func WithClusterID(clusterID string) LifecycleOption {
+	return func(service *LifecycleService) {
+		service.clusterID = clusterID
 	}
 }
 
@@ -200,7 +210,7 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 		if index > 0 && onFallback != nil {
 			onFallback(candidates[index-1], candidate, ClassifyError(lastErr))
 		}
-		remote, err := adapter.Create(ctx, idempotencyKey(*binding), requestWithEnv(candidate.Request, env))
+		remote, err := adapter.Create(ctx, s.idempotencyKey(*binding), requestWithEnv(candidate.Request, env))
 		if err == nil {
 			return remote, candidate, nil
 		}
@@ -765,6 +775,10 @@ func (class ErrorClass) String() string {
 		return string(ErrorClassUnknown)
 	}
 	return string(class)
+}
+
+func (s *LifecycleService) idempotencyKey(binding Binding) string {
+	return ManagedIdempotencyKey(s.clusterID, binding.Namespace, binding.WorkloadUID)
 }
 
 func idempotencyKey(binding Binding) string {

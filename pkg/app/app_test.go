@@ -440,6 +440,26 @@ func TestParseOptionsRejectsNegativeOrphanSweeperInterval(t *testing.T) {
 	}
 }
 
+func TestParseOptionsRequiresClusterIDForLiveOrphanSweeper(t *testing.T) {
+	if _, err := ParseOptions([]string{
+		"--orphan-sweeper-interval=30s",
+		"--orphan-sweeper-dry-run=false",
+	}, emptyEnv); err == nil {
+		t.Fatal("ParseOptions() error = nil when orphan sweeper deletion is enabled without cluster-id")
+	}
+	options, err := ParseOptions([]string{
+		"--orphan-sweeper-interval=30s",
+		"--orphan-sweeper-dry-run=false",
+		"--cluster-id=dev-sgp1",
+	}, emptyEnv)
+	if err != nil {
+		t.Fatalf("ParseOptions() error = %v", err)
+	}
+	if options.ClusterID != "dev-sgp1" {
+		t.Fatalf("ClusterID = %q, want dev-sgp1", options.ClusterID)
+	}
+}
+
 func TestParseOptionsRequiresRunPodAPIKey(t *testing.T) {
 	_, err := ParseOptions([]string{"--provider=runpod"}, emptyEnv)
 	if err == nil {

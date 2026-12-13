@@ -254,7 +254,7 @@ func (c *Client) launchPayload(idempotencyKey string, name string, request core.
 	}
 	if c.callbackURL != "" {
 		cloudInit, err := runner.BuildCloudInit(runner.CloudInitConfig{
-			WorkloadID:     idempotencyKey,
+			WorkloadID:     core.WorkloadIdentityFromIdempotencyKey(idempotencyKey),
 			CallbackURL:    c.callbackURL,
 			CallbackSecret: c.callbackSecret,
 			Request:        request,

@@ -71,6 +71,7 @@ type Options struct {
 	LogSnapshotMax           time.Duration
 	AllowMissingCredentials  bool
 	NodeName                 string
+	ClusterID                string
 	Provider                 string
 	FallbackProviders        string
 	BindingStore             string
@@ -144,6 +145,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 		LogSnapshotMax:          durationEnv(getenv, "GPU_BURST_LOG_SNAPSHOT_MAX", 30*time.Second),
 		AllowMissingCredentials: boolEnv(getenv, "GPU_BURST_ALLOW_MISSING_CREDENTIALS", false),
 		NodeName:                envOr(getenv, "GPU_BURST_NODE_NAME", DefaultNodeName),
+		ClusterID:               envOr(getenv, "GPU_BURST_CLUSTER_ID", ""),
 		Provider:                envOr(getenv, "GPU_BURST_PROVIDER", ProviderFake),
 		FallbackProviders: envOr(getenv,
 			"GPU_BURST_FALLBACK_PROVIDERS", ""),
@@ -217,6 +219,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	fs.DurationVar(&options.LogSnapshotMax, "log-snapshot-max", options.LogSnapshotMax, "RunPod one-shot replay maximum duration")
 	fs.BoolVar(&options.AllowMissingCredentials, "allow-missing-credentials", options.AllowMissingCredentials, "start without provider credentials; disable GPU capacity while credentials are unavailable; Secret references refresh automatically")
 	fs.StringVar(&options.NodeName, "node-name", options.NodeName, "virtual node name")
+	fs.StringVar(&options.ClusterID, "cluster-id", options.ClusterID, "cluster identity embedded in remote resource names to scope orphan sweeping")
 	fs.StringVar(&options.Provider, "provider", options.Provider, "provider adapter: fake, runpod, lambda or vast")
 	fs.StringVar(&options.FallbackProviders, "fallback-providers", options.FallbackProviders, "comma-separated provider adapters to try after the primary provider fails with a fallback-safe error")
 	fs.StringVar(&options.BindingStore, "binding-store", options.BindingStore, "binding store backend: kubernetes or memory")
@@ -265,6 +268,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	for _, provider := range []string{ProviderRunPod, ProviderLambda, ProviderVast} {
 		options.ProviderSecrets[provider] = providerSecretRef{Name: strings.TrimSpace(*refNames[provider]), Key: strings.TrimSpace(*refKeys[provider])}
 	}
+	options.ClusterID = strings.TrimSpace(options.ClusterID)
 	options.Provider = strings.ToLower(strings.TrimSpace(options.Provider))
 	options.FallbackProviders = normalizeCSV(options.FallbackProviders)
 	options.BindingStore = strings.ToLower(strings.TrimSpace(options.BindingStore))
@@ -346,6 +350,7 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		EnvSourceReader:  kube.NewEnvSourceReader(kubeClient.CoreV1()),
 		LaunchGuard:      launchGuard(options),
 		NodeName:         options.NodeName,
+		ClusterID:        options.ClusterID,
 		EventRecorder: newEventRecorder(kubeClient,
 			"neocloud-node/"+options.Provider),
 		PodClient:            kubeClient.CoreV1(),
@@ -936,6 +941,7 @@ func startOrphanSweepers(ctx context.Context, store core.BindingStore, adapters 
 			ProviderName: providerName,
 			Provider:     cleaner,
 			DryRun:       options.OrphanSweeperDryRun,
+			ClusterID:    options.ClusterID,
 		})
 	}
 }
@@ -975,13 +981,15 @@ func logOrphanSweepReport(providerName string, report core.OrphanSweepReport, dr
 	if err != nil {
 		outcome = "failed"
 	}
-	log.Printf("neocloud-node orphan sweeper %s: provider=%s dryRun=%t remote=%d activeBindings=%d deferred=%d orphans=%d deleted=%d deleteErrors=%d error=%v",
+	log.Printf("neocloud-node orphan sweeper %s: provider=%s dryRun=%t remote=%d activeBindings=%d deferred=%d foreign=%d missingClusterID=%d orphans=%d deleted=%d deleteErrors=%d error=%v",
 		outcome,
 		providerName,
 		dryRun,
 		report.ObservedRemoteResources,
 		report.ActiveBindings,
 		report.Deferred,
+		len(report.Foreign),
+		len(report.MissingClusterID),
 		len(report.Orphans),
 		len(report.Deleted),
 		len(report.DeleteErrors),
@@ -1050,6 +1058,9 @@ func validateOptions(options Options) error {
 	}
 	if options.OrphanSweeperInterval < 0 {
 		return errors.New("orphan sweeper interval cannot be negative")
+	}
+	if options.OrphanSweeperInterval > 0 && !options.OrphanSweeperDryRun && options.ClusterID == "" {
+		return errors.New("cluster id is required when orphan sweeper deletion is enabled")
 	}
 	if math.IsNaN(options.FakeHourlyCost) || math.IsInf(options.FakeHourlyCost, 0) || options.FakeHourlyCost < 0 {
 		return errors.New("fake hourly cost must be finite and non-negative")

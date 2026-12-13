@@ -3,6 +3,7 @@ package vast
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -944,7 +945,9 @@ func normalizedGPUNames(raw string) []string {
 func (c *Client) ManagedResourceName(idempotencyKey string) string {
 	name := core.ManagedExternalName(idempotencyKey)
 	if len(name) > maximumExternalNameLength {
-		return name[:maximumExternalNameLength]
+		digest := sha256.Sum256([]byte(idempotencyKey))
+		suffix := fmt.Sprintf("-%x", digest[:12])
+		return strings.TrimRight(name[:maximumExternalNameLength-len(suffix)], "-") + suffix
 	}
 	return name
 }
