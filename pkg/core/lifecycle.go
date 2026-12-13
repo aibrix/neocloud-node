@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -168,7 +169,11 @@ func (s *LifecycleService) EnsureCreatedWithFallbackObserver(ctx context.Context
 	if binding.Placement.Provider == "" {
 		binding.Placement.Provider = request.Provider
 	}
-	binding.Placement.Region = request.RegionHint
+	binding.Placement.Region = defaultString(remote.Request.RegionHint, request.RegionHint)
+	binding.Placement.GPUType = defaultString(remote.Request.GPUType, request.GPUType)
+	if resolvedMarket := canonicalMarketType(defaultString(remote.Request.MarketType, request.MarketType)); resolvedMarket != "" {
+		binding.Request.MarketType = resolvedMarket
+	}
 	binding.LastError = ""
 	recordCreateSuccess(&binding)
 	recordRemoteFailure(&binding, remote)
@@ -293,6 +298,15 @@ func (s *LifecycleService) syncStatus(ctx context.Context, namespace string, wor
 	}
 
 	binding.Phase = bindingPhaseFromRemote(remote.Phase)
+	if binding.Placement.GPUType == "" && remote.Request.GPUType != "" {
+		binding.Placement.GPUType = remote.Request.GPUType
+	}
+	if binding.Placement.Region == "" && remote.Request.RegionHint != "" {
+		binding.Placement.Region = remote.Request.RegionHint
+	}
+	if resolvedMarket := canonicalMarketType(remote.Request.MarketType); resolvedMarket != "" {
+		binding.Request.MarketType = resolvedMarket
+	}
 	recordStartedAt(&binding, s.now())
 	recordRemoteFailure(&binding, remote)
 	if remote.ExitCode != nil {
@@ -861,6 +875,17 @@ func (s *LifecycleService) idempotencyKey(binding Binding) string {
 
 func idempotencyKey(binding Binding) string {
 	return binding.Namespace + "/" + binding.WorkloadUID
+}
+
+func canonicalMarketType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MarketTypeSpot, "interruptible", "preemptible", "bid":
+		return MarketTypeSpot
+	case MarketTypeOnDemand, "ondemand":
+		return MarketTypeOnDemand
+	default:
+		return ""
+	}
 }
 
 func bindingPhaseFromRemote(phase RemotePhase) BindingPhase {
