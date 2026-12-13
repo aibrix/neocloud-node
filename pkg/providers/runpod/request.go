@@ -10,6 +10,8 @@ const (
 	defaultContainerDiskGB  = 50
 	defaultPersistentDiskGB = 20
 	defaultMountPath        = "/workspace"
+	maxRunPodMinRAMPerGPU   = 65536
+	maxRunPodMinVCPUPerGPU  = 4096
 )
 
 // Wire fields follow CreatePodRequest in https://api.runpod.io/v2/openapi.json.
@@ -42,8 +44,10 @@ var runpodRestartPolicies = map[string]string{
 }
 
 type podGPU struct {
-	ID    string `json:"id"`
-	Count int    `json:"count"`
+	ID                 string `json:"id"`
+	Count              int    `json:"count"`
+	MinRAMPerGPU       int    `json:"minRamPerGpu,omitempty"`
+	MinVCPUCountPerGPU int    `json:"minVcpuCountPerGpu,omitempty"`
 }
 
 type podMounts struct {
@@ -75,13 +79,27 @@ func newCreatePodRequest(name string, request core.WorkloadRequest) (createPodRe
 		return createPodRequest{}, unsupported("gpuCount", "RunPod REST v2 requires a GPU count between 1 and 1024")
 	}
 
+	minRAM := ceilResource(request.MemoryBytes, int64(max(request.GPUCount, 1))*1_000_000_000)
+	if minRAM > maxRunPodMinRAMPerGPU {
+		return createPodRequest{}, unsupported("spec.containers[0].resources", "RunPod REST v2 requires minRamPerGpu at most 65536 GB")
+	}
+	minVCPU := ceilResource(request.CPUMilli, int64(max(request.GPUCount, 1))*1000)
+	if minVCPU > maxRunPodMinVCPUPerGPU {
+		return createPodRequest{}, unsupported("spec.containers[0].resources", "RunPod REST v2 requires minVcpuCountPerGpu at most 4096")
+	}
+
 	payload := createPodRequest{
-		Name:          name,
-		Image:         request.Image,
-		Cloud:         providerHint(request, core.AnnotationRunPodCloudType),
-		Entrypoint:    request.Command,
-		Env:           cloneStringMap(request.Env),
-		GPU:           podGPU{ID: strings.TrimSpace(request.GPUType), Count: request.GPUCount},
+		Name:       name,
+		Image:      request.Image,
+		Cloud:      providerHint(request, core.AnnotationRunPodCloudType),
+		Entrypoint: request.Command,
+		Env:        cloneStringMap(request.Env),
+		GPU: podGPU{
+			ID:                 strings.TrimSpace(request.GPUType),
+			Count:              request.GPUCount,
+			MinRAMPerGPU:       int(minRAM),
+			MinVCPUCountPerGPU: int(minVCPU),
+		},
 		Ports:         runpodPorts(request.Ports),
 		TemplateID:    providerHint(request, core.AnnotationRunPodTemplateID),
 		DataCenterIDs: splitCSV(providerHint(request, core.AnnotationRunPodDataCenterIDs)),
@@ -90,7 +108,9 @@ func newCreatePodRequest(name string, request core.WorkloadRequest) (createPodRe
 	if policy, ok := runpodRestartPolicies[request.RestartPolicy]; ok {
 		payload.Restarts = &podRestarts{Policy: policy}
 	}
-	if payload.TemplateID == "" {
+	if diskGB := ceilResource(request.EphemeralStorageBytes, 1_000_000_000); diskGB > 0 {
+		payload.Disk = int(diskGB)
+	} else if payload.TemplateID == "" {
 		// v1 defaulted the container disk to 50 GB. v2 deployments need an
 		// explicit disk when no template supplies the container configuration.
 		payload.Disk = defaultContainerDiskGB
@@ -117,6 +137,14 @@ func newCreatePodRequest(name string, request core.WorkloadRequest) (createPodRe
 		return createPodRequest{}, unsupported(core.AnnotationRunPodVolumeMountPath, "with a template, specify a network volume or leave its mount path to the template")
 	}
 	return payload, nil
+}
+
+// ceilResource converts a total request to provider units without rounding down.
+func ceilResource(value, unit int64) int64 {
+	if value <= 0 {
+		return 0
+	}
+	return 1 + (value-1)/unit
 }
 
 func unsupported(field, message string) error {

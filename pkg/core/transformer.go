@@ -118,7 +118,10 @@ type SecurityContext struct {
 }
 
 type ResourceSpec struct {
-	GPUCount int
+	MemoryBytes           int64
+	EphemeralStorageBytes int64
+	CPUMilli              int64
+	GPUCount              int
 }
 
 type UnsupportedSpecError struct {
@@ -214,23 +217,26 @@ func (DefaultTransformer) Transform(pod PodSpec) (WorkloadRequest, error) {
 	}
 
 	return WorkloadRequest{
-		Image:            container.Image,
-		Command:          append([]string(nil), container.Command...),
-		Args:             append([]string(nil), container.Args...),
-		Env:              cloneStringMap(container.Env),
-		EnvRefs:          cloneEnvRefs(container.EnvRefs),
-		EnvFrom:          append([]EnvFromRef(nil), container.EnvFrom...),
-		GPUCount:         container.Resources.GPUCount,
-		GPUType:          pod.Annotations[AnnotationGPUType],
-		GPUMemory:        pod.Annotations[AnnotationGPUMemory],
-		MaxPrice:         pod.Annotations[AnnotationMaxPrice],
-		MarketType:       marketTypeOrDefault(pod.Annotations[AnnotationMarketType]),
-		Provider:         pod.Annotations[AnnotationProvider],
-		RegionHint:       pod.Annotations[AnnotationRegion],
-		RestartPolicy:    restartPolicyOrDefault(pod.RestartPolicy),
-		ImagePullSecrets: append([]string(nil), pod.ImagePullSecrets...),
-		Ports:            portsFromSpecs(container.Ports),
-		ProviderHints:    providerHints(pod.Annotations),
+		Image:                 container.Image,
+		Command:               append([]string(nil), container.Command...),
+		Args:                  append([]string(nil), container.Args...),
+		Env:                   cloneStringMap(container.Env),
+		EnvRefs:               cloneEnvRefs(container.EnvRefs),
+		EnvFrom:               append([]EnvFromRef(nil), container.EnvFrom...),
+		GPUCount:              container.Resources.GPUCount,
+		MemoryBytes:           container.Resources.MemoryBytes,
+		EphemeralStorageBytes: container.Resources.EphemeralStorageBytes,
+		CPUMilli:              container.Resources.CPUMilli,
+		GPUType:               pod.Annotations[AnnotationGPUType],
+		GPUMemory:             pod.Annotations[AnnotationGPUMemory],
+		MaxPrice:              pod.Annotations[AnnotationMaxPrice],
+		MarketType:            marketTypeOrDefault(pod.Annotations[AnnotationMarketType]),
+		Provider:              pod.Annotations[AnnotationProvider],
+		RegionHint:            pod.Annotations[AnnotationRegion],
+		RestartPolicy:         restartPolicyOrDefault(pod.RestartPolicy),
+		ImagePullSecrets:      append([]string(nil), pod.ImagePullSecrets...),
+		Ports:                 portsFromSpecs(container.Ports),
+		ProviderHints:         providerHints(pod.Annotations),
 	}, nil
 }
 

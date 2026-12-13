@@ -278,7 +278,26 @@ func resourcesFromCoreV1(resources corev1.ResourceRequirements) core.ResourceSpe
 	if !ok {
 		return core.ResourceSpec{}
 	}
-	return core.ResourceSpec{GPUCount: int(quantity.Value())}
+	// Requests express minimum host resources. Kubernetes normally defaults a
+	// missing request from the limit; keep the same behavior for direct callers.
+	memory, ok := resources.Requests[corev1.ResourceMemory]
+	if !ok {
+		memory = resources.Limits[corev1.ResourceMemory]
+	}
+	disk, ok := resources.Requests[corev1.ResourceEphemeralStorage]
+	if !ok {
+		disk = resources.Limits[corev1.ResourceEphemeralStorage]
+	}
+	cpu, ok := resources.Requests[corev1.ResourceCPU]
+	if !ok {
+		cpu = resources.Limits[corev1.ResourceCPU]
+	}
+	return core.ResourceSpec{
+		GPUCount:              int(quantity.Value()),
+		MemoryBytes:           memory.Value(),
+		EphemeralStorageBytes: disk.Value(),
+		CPUMilli:              cpu.MilliValue(),
+	}
 }
 
 func securityContextFromCoreV1(context *corev1.SecurityContext) core.SecurityContext {

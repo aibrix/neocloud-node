@@ -20,24 +20,29 @@ const (
 )
 
 type WorkloadRequest struct {
-	Image            string
-	Command          []string
-	Args             []string
-	Env              map[string]string
-	EnvRefs          []EnvRef
-	EnvFrom          []EnvFromRef
-	GPUCount         int
-	GPUType          string
-	GPUMemory        string
-	MaxPrice         string
-	MarketType       string
-	Provider         string
-	RegionHint       string
-	RestartPolicy    string
-	ImagePullSecrets []string
-	RegistryAuth     *RegistryCredentials `json:"-"`
-	Ports            []Port
-	ProviderHints    map[string]string
+	// Host allocation minima. Provider adapters translate supported fields;
+	// these do not imply container cgroup limits.
+	MemoryBytes           int64
+	EphemeralStorageBytes int64
+	CPUMilli              int64
+	Image                 string
+	Command               []string
+	Args                  []string
+	Env                   map[string]string
+	EnvRefs               []EnvRef
+	EnvFrom               []EnvFromRef
+	GPUCount              int
+	GPUType               string
+	GPUMemory             string
+	MaxPrice              string
+	MarketType            string
+	Provider              string
+	RegionHint            string
+	RestartPolicy         string
+	ImagePullSecrets      []string
+	RegistryAuth          *RegistryCredentials `json:"-"`
+	Ports                 []Port
+	ProviderHints         map[string]string
 }
 
 // RegistryCredentials holds resolved container registry credentials for a

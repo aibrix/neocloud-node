@@ -69,6 +69,14 @@ func NewClient(config Config) *Client {
 }
 
 func (c *Client) Create(ctx context.Context, idempotencyKey string, request core.WorkloadRequest) (core.RemoteResource, error) {
+	if request.MemoryBytes != 0 || request.EphemeralStorageBytes != 0 || request.CPUMilli != 0 {
+		return core.RemoteResource{}, &core.UnsupportedSpecError{
+			Code:    "UnsupportedHostResources",
+			Field:   "spec.containers[0].resources",
+			Message: "CPU, memory and ephemeral-storage allocation requests are currently implemented only for RunPod",
+		}
+	}
+
 	name := c.ManagedResourceName(idempotencyKey)
 	payload, err := c.launchPayload(idempotencyKey, name, request)
 	if err != nil {
