@@ -171,6 +171,7 @@ func (s *LifecycleService) EnsureCreatedWithFallbackObserver(ctx context.Context
 	binding.Placement.Region = request.RegionHint
 	binding.LastError = ""
 	recordCreateSuccess(&binding)
+	recordRemoteFailure(&binding, remote)
 	recordCandidateCost(&binding, candidate)
 	recordRemoteCost(&binding, remote)
 	recordRemoteEndpoints(&binding, remote)
@@ -423,6 +424,15 @@ func recordRemoteFailure(binding *Binding, remote RemoteResource) {
 		Reason:  reason,
 		Message: message,
 	})
+	if reason == ReasonPreempted {
+		SetCondition(binding, BindingCondition{
+			Type:    ConditionPreempted,
+			Status:  ConditionTrue,
+			Reason:  ReasonPreempted,
+			Message: message,
+		})
+		return
+	}
 	SetCondition(binding, BindingCondition{
 		Type:    ConditionProviderError,
 		Status:  ConditionTrue,

@@ -91,7 +91,10 @@ const (
 	ConditionAuth            ConditionType = "Auth"
 	ConditionDeleteFailure   ConditionType = "DeleteFailure"
 	ConditionRemoteDeleted   ConditionType = "RemoteDeleted"
+	ConditionPreempted       ConditionType = "Preempted"
 )
+
+const ReasonPreempted = "Preempted"
 
 type ConditionStatus string
 
@@ -155,6 +158,11 @@ type Binding struct {
 	// NodeName is the virtual node whose controller created the binding.
 	// Bindings created before it was recorded leave it empty.
 	NodeName string
+}
+
+func IsPreempted(binding Binding) bool {
+	condition := FindCondition(binding.Conditions, ConditionPreempted)
+	return condition != nil && condition.Status == ConditionTrue
 }
 
 func FindCondition(conditions []BindingCondition, conditionType ConditionType) *BindingCondition {
