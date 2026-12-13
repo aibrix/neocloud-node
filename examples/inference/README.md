@@ -19,8 +19,8 @@ and [SGLang v0.5.23](https://github.com/sgl-project/sglang/releases/tag/v0.5.23)
   virtual node name `neocloud-node`.
 - A user-managed RunPod credential Secret referenced by the Helm values.
   Credentials belong to the controller; neither example needs the RunPod key.
-  If the Secret was created after controller startup, restart the controller
-  to load it. See the [Helm guide](../../charts/neocloud-node/README.md).
+  The controller polls configured Secrets automatically every 15s (no restart
+  needed). See the [Helm guide](../../charts/neocloud-node/README.md).
 - An available A40 in RunPod Secure Cloud and sufficient account balance.
   Applying a sample creates a paid remote instance. Run the examples one at a
   time when the virtual node advertises one GPU.
@@ -101,12 +101,24 @@ curl --fail --max-time 120 "$BASE_URL/v1/chat/completions" \
 Check that the response contains `choices[0].message.content` with the answer
 `4`. For a second request, try `请用中文用一句话解释什么是 GPU。`.
 
-This path uses the provider's public TCP endpoint. Container logs are available with the opt-in
+### Send a request through a Kubernetes Service
+
+Each example also creates a selector-less Kubernetes `Service` annotated with
+`cloud.aibrix.ai/pod-selector: app=$POD`. NeoCloud Node reconciles a managed
+`EndpointSlice` pointing to RunPod's remapped public IP and port so in-cluster
+clients (and gateways such as Envoy Gateway / AIBrix) can call the standard
+cluster DNS name on port `8000`:
+
+```bash
+kubectl get endpointslices -l "kubernetes.io/service-name=$POD"
+kubectl run curl-test --rm -i --restart=Never --image=curlimages/curl -- \
+  curl -sf "http://$POD.default.svc.cluster.local:8000/v1/models"
+```
+
+Container logs are available with the opt-in
 [kubelet log endpoint](../../docs/container-logs.md), subject to provider API access.
-`exec` and `port-forward` remain unsupported. A Kubernetes Service does
-not work for these Pods: it would send traffic to the Pod IP on port 8000, but
-RunPod publishes 8000 on another port. Inspect provider startup diagnostics if the
-Pod never becomes `Ready`.
+`exec` and `port-forward` remain unsupported. Inspect `kubectl describe pod "$POD"`
+and `kubectl get cloudpodbindings -o yaml` if the Pod never becomes `Ready`.
 
 ## Clean up before trying the other engine
 

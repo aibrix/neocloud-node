@@ -92,6 +92,8 @@ spec:
                   key: {{ .Values.runnerCallback.secretKey | quote }}
             - name: GPU_BURST_LAMBDA_CALLBACK_URL
               value: {{ required "runnerCallback.url is required" .Values.runnerCallback.url | quote }}
+            - name: GPU_BURST_VAST_CALLBACK_URL
+              value: {{ required "runnerCallback.url is required" .Values.runnerCallback.url | quote }}
             {{- end }}
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
