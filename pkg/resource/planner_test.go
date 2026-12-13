@@ -305,6 +305,59 @@ func TestPlannerHonorsProviderOrderBeforeCost(t *testing.T) {
 	}
 }
 
+func TestUnavailableErrorSummarizesRejectionReasons(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty", func(t *testing.T) {
+		err := &UnavailableError{}
+		if got, want := err.Error(), "no resource offer available; rejected=0"; got != want {
+			t.Fatalf("Error() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("single reason with detail", func(t *testing.T) {
+		err := &UnavailableError{
+			Rejected: []RejectedOffer{
+				{Reason: ReasonUnsupportedCapability, Message: "offer does not support required capability registry-auth"},
+				{Reason: ReasonUnsupportedCapability, Message: "offer does not support required capability registry-auth"},
+			},
+		}
+		want := "no resource offer available; rejected=2 (UnsupportedCapability=2: offer does not support required capability registry-auth)"
+		if got := err.Error(); got != want {
+			t.Fatalf("Error() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("two reasons with details sorted deterministically", func(t *testing.T) {
+		err := &UnavailableError{
+			Rejected: []RejectedOffer{
+				{Reason: ReasonUnsupportedCapability, Message: "offer does not support required capability registry-auth"},
+				{Reason: ReasonRecentlyBlocked, Message: "offer is temporarily blocked by a recent provider failure"},
+			},
+		}
+		want := "no resource offer available; rejected=2 (RecentlyBlocked=1: offer is temporarily blocked by a recent provider failure; UnsupportedCapability=1: offer does not support required capability registry-auth)"
+		if got := err.Error(); got != want {
+			t.Fatalf("Error() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("more than three reasons capped with overflow count", func(t *testing.T) {
+		err := &UnavailableError{
+			Rejected: []RejectedOffer{
+				{Reason: ReasonGPUTypeMismatch, Message: "mismatch"},
+				{Reason: ReasonGPUTypeMismatch, Message: "mismatch"},
+				{Reason: ReasonPriceExceeded, Message: "too expensive"},
+				{Reason: ReasonMarketMismatch, Message: "wrong market"},
+				{Reason: ReasonUnavailable, Message: "sold out"},
+			},
+		}
+		want := "no resource offer available; rejected=5 (GPUTypeMismatch=2, MarketMismatch=1, PriceExceeded=1, +1 more)"
+		if got := err.Error(); got != want {
+			t.Fatalf("Error() = %q, want %q", got, want)
+		}
+	})
+}
+
 func assertRejected(t *testing.T, rejected []RejectedOffer, offerID string, reason RejectionReason) {
 	t.Helper()
 
