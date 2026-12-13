@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"net"
@@ -73,11 +74,14 @@ type Provider struct {
 	podClient   corev1client.PodsGetter
 	readiness   *readinessManager
 
-	mu            sync.RWMutex
-	pods          map[string]*corev1.Pod
-	statusEvents  map[string]statusEvent
-	createRetries map[string]createRetry
-	notifier      func(*corev1.Pod)
+	mu               sync.RWMutex
+	uidLocks         [64]sync.Mutex
+	now              func() time.Time
+	pods             map[string]*corev1.Pod
+	statusEvents     map[string]statusEvent
+	createRetries    map[string]createRetry
+	danglingBackoffs map[string]danglingBackoff
+	notifier         func(*corev1.Pod)
 }
 
 var _ nodeutil.Provider = (*Provider)(nil)
@@ -119,15 +123,17 @@ func NewProvider(config Config) (*Provider, error) {
 	}
 
 	provider := &Provider{
-		logReaders:    config.LogReaders,
-		transformer:   config.Transformer,
-		store:         config.Store,
-		nodeName:      config.NodeName,
-		recorder:      config.EventRecorder,
-		podClient:     config.PodClient,
-		pods:          make(map[string]*corev1.Pod),
-		statusEvents:  make(map[string]statusEvent),
-		createRetries: make(map[string]createRetry),
+		logReaders:       config.LogReaders,
+		transformer:      config.Transformer,
+		store:            config.Store,
+		nodeName:         config.NodeName,
+		recorder:         config.EventRecorder,
+		podClient:        config.PodClient,
+		now:              time.Now,
+		pods:             make(map[string]*corev1.Pod),
+		statusEvents:     make(map[string]statusEvent),
+		createRetries:    make(map[string]createRetry),
+		danglingBackoffs: make(map[string]danglingBackoff),
 	}
 	provider.lifecycle = core.NewLifecycleService(config.Store, config.Adapter, append(options,
 		core.WithRemoteCleanupObserver(func(binding core.Binding) {
@@ -154,6 +160,7 @@ func NewProvider(config Config) (*Provider, error) {
 			syncContext = context.Background()
 		}
 		go provider.runStatusSync(syncContext, config.StatusSyncInterval)
+		go provider.runDanglingCleanup(syncContext, config.StatusSyncInterval)
 	}
 	return provider, nil
 }
@@ -335,7 +342,6 @@ func (p *Provider) runStatusSync(ctx context.Context, interval time.Duration) {
 		case <-ticker.C:
 			p.retryCreates(ctx, time.Now())
 			p.syncCachedPods(ctx)
-			p.deleteDanglingBindings(ctx)
 		}
 	}
 }
@@ -905,6 +911,21 @@ func reasonOrDefault(reason string, fallback string) string {
 		return reason
 	}
 	return fallback
+}
+
+func (p *Provider) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+func (p *Provider) lockUID(namespace, uid string) func() {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(namespace + "/" + uid))
+	mu := &p.uidLocks[hash.Sum32()%uint32(len(p.uidLocks))]
+	mu.Lock()
+	return mu.Unlock
 }
 
 func podKey(namespace string, name string) string {

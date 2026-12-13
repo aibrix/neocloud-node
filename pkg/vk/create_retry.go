@@ -70,6 +70,17 @@ func (p *Provider) retryCreates(ctx context.Context, now time.Time) {
 			p.mu.Unlock()
 			continue
 		}
-		_ = p.upsertPod(ctx, pod)
+		p.retryCreatePod(ctx, key, pod)
 	}
+}
+
+func (p *Provider) retryCreatePod(ctx context.Context, key string, pod *corev1.Pod) {
+	unlock := p.lockUID(pod.Namespace, string(pod.UID))
+	defer unlock()
+	current := p.getCachedPod(key)
+	if current == nil || current.UID != pod.UID || !p.hasCreateRetry(key) ||
+		current.Status.Phase == corev1.PodFailed || current.Status.Phase == corev1.PodSucceeded {
+		return
+	}
+	_ = p.upsertPod(ctx, current)
 }
