@@ -201,6 +201,11 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 		recordProviderFailure(binding, s.now(), binding.Request.Provider, binding.Request.RegionHint, "EnvResolutionFailed", err)
 		return RemoteResource{}, CreateCandidate{Provider: binding.Request.Provider, Request: binding.Request}, err
 	}
+	registryAuth, err := ResolveRegistryAuth(ctx, s.envReader, binding.Namespace, binding.Request)
+	if err != nil {
+		recordProviderFailure(binding, s.now(), binding.Request.Provider, binding.Request.RegionHint, "RegistryAuthResolutionFailed", err)
+		return RemoteResource{}, CreateCandidate{Provider: binding.Request.Provider, Request: binding.Request}, err
+	}
 	for index, candidate := range candidates {
 		adapter := s.providerFor(candidate.Provider)
 		if adapter == nil {
@@ -216,7 +221,7 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 		if index > 0 && onFallback != nil {
 			onFallback(candidates[index-1], candidate, ClassifyError(lastErr))
 		}
-		remote, err := adapter.Create(ctx, s.idempotencyKey(*binding), requestWithEnv(candidate.Request, env))
+		remote, err := adapter.Create(ctx, s.idempotencyKey(*binding), requestWithSecrets(candidate.Request, env, registryAuth))
 		if err == nil {
 			return remote, candidate, nil
 		}
@@ -232,10 +237,11 @@ func (s *LifecycleService) createWithFallback(ctx context.Context, binding *Bind
 	return RemoteResource{}, CreateCandidate{Provider: binding.Request.Provider, Request: binding.Request}, lastErr
 }
 
-func requestWithEnv(request WorkloadRequest, env map[string]string) WorkloadRequest {
+func requestWithSecrets(request WorkloadRequest, env map[string]string, registryAuth *RegistryCredentials) WorkloadRequest {
 	request.Env = env
 	request.EnvRefs = nil
 	request.EnvFrom = nil
+	request.RegistryAuth = registryAuth
 	return request
 }
 

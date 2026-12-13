@@ -27,7 +27,11 @@ Set `GPU_BURST_RUNPOD_BASE_URL` only when overriding the API endpoint. Remove ol
 - `runpod-datacenter-ids` maps to `dataCenterIds`. These constrain placement;
   the adapter does not promise that their order controls scheduling.
 - `runpod-registry-auth-id` maps to `registry`, a credential ID string in the
-  current schema. Kubernetes `imagePullSecrets` are not converted automatically.
+  current schema. When omitted, Kubernetes `imagePullSecrets` matching the
+  image's registry host are resolved from the Pod's namespace and upserted to
+  RunPod `/v2/registries` under a deterministic cluster/namespace-scoped name;
+  credentials are never stored on `CloudPodBinding`. Explicit
+  `runpod-registry-auth-id` takes precedence when both are set.
 - `runpod-network-volume-id` maps to `mounts.network[0].volumeId`;
   `runpod-volume-mount-path` supplies its `path`, defaulting to `/workspace`.
 

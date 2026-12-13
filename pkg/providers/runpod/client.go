@@ -61,6 +61,15 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 	if err != nil {
 		return core.RemoteResource{}, err
 	}
+	if payload.Registry == "" && request.RegistryAuth != nil {
+		regID, err := c.ensureRegistryAuth(ctx, idempotencyKey, *request.RegistryAuth)
+		if err != nil {
+			return core.RemoteResource{}, err
+		}
+		payload.Registry = regID
+	}
+	// Never retain resolved registry credentials on the returned RemoteResource.
+	request.RegistryAuth = nil
 
 	body, err := json.Marshal(payload)
 	if err != nil {

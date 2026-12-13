@@ -35,8 +35,18 @@ type WorkloadRequest struct {
 	RegionHint       string
 	RestartPolicy    string
 	ImagePullSecrets []string
+	RegistryAuth     *RegistryCredentials `json:"-"`
 	Ports            []Port
 	ProviderHints    map[string]string
+}
+
+// RegistryCredentials holds resolved container registry credentials for a
+// single provider create call. It is never persisted on CloudPodBinding status.
+type RegistryCredentials struct {
+	SecretName string
+	Registry   string
+	Username   string
+	Password   string
 }
 
 type Port struct {
