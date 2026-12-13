@@ -13,19 +13,20 @@ import (
 
 type LifecycleService struct {
 	// Bounded lock stripes serialize remote operations for each binding locally.
-	locks                [64]sync.Mutex
-	terminalCleanupDelay time.Duration
-	createRetryWindow    time.Duration
-	onRemoteCleanup      func(Binding)
-	now                  func() time.Time
-	store                BindingStore
-	provider             ProviderAdapter
-	providers            map[string]ProviderAdapter
-	fallbackOrder        []string
-	guard                *LaunchGuard
-	candidatePlanner     CreateCandidatePlanner
-	envReader            EnvSourceReader
-	clusterID            string
+	locks                  [64]sync.Mutex
+	terminalCleanupDelay   time.Duration
+	createRetryWindow      time.Duration
+	runnerBootstrapTimeout time.Duration
+	onRemoteCleanup        func(Binding)
+	now                    func() time.Time
+	store                  BindingStore
+	provider               ProviderAdapter
+	providers              map[string]ProviderAdapter
+	fallbackOrder          []string
+	guard                  *LaunchGuard
+	candidatePlanner       CreateCandidatePlanner
+	envReader              EnvSourceReader
+	clusterID              string
 }
 
 type LifecycleOption func(*LifecycleService)
@@ -51,6 +52,16 @@ func NewLifecycleService(store BindingStore, provider ProviderAdapter, options .
 		option(service)
 	}
 	return service
+}
+
+// WithRunnerBootstrapTimeout fails a running binding when no VM runner callback
+// is received within timeout after StartedAt. Zero disables the timeout.
+func WithRunnerBootstrapTimeout(timeout time.Duration) LifecycleOption {
+	return func(service *LifecycleService) {
+		if timeout > 0 {
+			service.runnerBootstrapTimeout = timeout
+		}
+	}
 }
 
 // WithCreateRetryWindow keeps a binding Pending after a create fails because
@@ -176,6 +187,15 @@ func (s *LifecycleService) EnsureCreatedWithFallbackObserver(ctx context.Context
 	}
 	binding.LastError = ""
 	recordCreateSuccess(&binding)
+	if remote.RunnerCallbackExpected {
+		SetCondition(&binding, BindingCondition{
+			Type:               ConditionRunnerCallback,
+			Status:             ConditionFalse,
+			Reason:             "RunnerPending",
+			Message:            "waiting for VM runner callback",
+			LastTransitionTime: s.now(),
+		})
+	}
 	recordRemoteFailure(&binding, remote)
 	recordCandidateCost(&binding, candidate)
 	recordRemoteCost(&binding, remote)
@@ -324,6 +344,7 @@ func (s *LifecycleService) syncStatus(ctx context.Context, namespace string, wor
 		_ = s.persistBinding(ctx, &binding)
 		return binding, err
 	}
+	s.applyRunnerBootstrapTimeout(&binding)
 	clearStoppedEndpoints(&binding)
 	if err := s.persistBinding(ctx, &binding); err != nil {
 		return Binding{}, err
@@ -526,18 +547,37 @@ func RecordRunnerStatus(ctx context.Context, store BindingStore, namespace strin
 	case RunnerPhaseRunning:
 		binding.Phase = BindingRunning
 		binding.LastError = ""
-		recordStartedAt(&binding, time.Now())
+		now := time.Now()
+		recordStartedAt(&binding, now)
+		reason := defaultString(status.Reason, "RunnerRunning")
+		message := defaultString(status.Message, "runner is running")
 		SetCondition(&binding, BindingCondition{
-			Type:    ConditionReady,
-			Status:  ConditionTrue,
-			Reason:  defaultString(status.Reason, "RunnerRunning"),
-			Message: defaultString(status.Message, "runner is running"),
+			Type:               ConditionReady,
+			Status:             ConditionTrue,
+			Reason:             reason,
+			Message:            message,
+			LastTransitionTime: now,
+		})
+		SetCondition(&binding, BindingCondition{
+			Type:               ConditionRunnerCallback,
+			Status:             ConditionTrue,
+			Reason:             reason,
+			Message:            message,
+			LastTransitionTime: now,
 		})
 	case RunnerPhaseSucceeded:
 		binding.Phase = BindingSucceeded
 		binding.LastError = ""
+		exitCode := 0
+		binding.ExitCode = &exitCode
 		SetCondition(&binding, BindingCondition{
 			Type:    ConditionReady,
+			Status:  ConditionTrue,
+			Reason:  defaultString(status.Reason, "RunnerSucceeded"),
+			Message: defaultString(status.Message, "runner completed successfully"),
+		})
+		SetCondition(&binding, BindingCondition{
+			Type:    ConditionRunnerCallback,
 			Status:  ConditionTrue,
 			Reason:  defaultString(status.Reason, "RunnerSucceeded"),
 			Message: defaultString(status.Message, "runner completed successfully"),
@@ -546,8 +586,18 @@ func RecordRunnerStatus(ctx context.Context, store BindingStore, namespace strin
 	case RunnerPhaseFailed:
 		binding.Phase = BindingFailed
 		binding.LastError = runnerFailureMessage(status.ExitCode, status.Message)
+		if status.ExitCode != 0 {
+			exitCode := status.ExitCode
+			binding.ExitCode = &exitCode
+		}
 		SetCondition(&binding, BindingCondition{
 			Type:    ConditionProviderError,
+			Status:  ConditionTrue,
+			Reason:  defaultString(status.Reason, "RunnerExitCode"),
+			Message: binding.LastError,
+		})
+		SetCondition(&binding, BindingCondition{
+			Type:    ConditionRunnerCallback,
 			Status:  ConditionTrue,
 			Reason:  defaultString(status.Reason, "RunnerExitCode"),
 			Message: binding.LastError,
@@ -563,6 +613,38 @@ func RecordRunnerStatus(ctx context.Context, store BindingStore, namespace strin
 	clearStoppedEndpoints(&binding)
 	recordTerminal(&binding, time.Now())
 	return store.Update(ctx, binding)
+}
+
+func (s *LifecycleService) applyRunnerBootstrapTimeout(binding *Binding) {
+	if binding == nil || s.runnerBootstrapTimeout <= 0 || binding.Phase != BindingRunning || binding.StartedAt.IsZero() {
+		return
+	}
+	cond := FindCondition(binding.Conditions, ConditionRunnerCallback)
+	if cond == nil || cond.Status != ConditionFalse {
+		return
+	}
+	now := s.now()
+	if now.Sub(binding.StartedAt) < s.runnerBootstrapTimeout {
+		return
+	}
+	msg := "runner did not report status within " + s.runnerBootstrapTimeout.String() + " after instance started"
+	binding.Phase = BindingFailed
+	binding.LastError = msg
+	SetCondition(binding, BindingCondition{
+		Type:               ConditionProviderError,
+		Status:             ConditionTrue,
+		Reason:             ReasonRunnerTimeout,
+		Message:            msg,
+		LastTransitionTime: now,
+	})
+	SetCondition(binding, BindingCondition{
+		Type:               ConditionReady,
+		Status:             ConditionFalse,
+		Reason:             ReasonRunnerTimeout,
+		Message:            msg,
+		LastTransitionTime: now,
+	})
+	recordTerminal(binding, now)
 }
 
 func runnerPhaseFromExitCode(exitCode int) RunnerPhase {

@@ -57,11 +57,17 @@ Terminal payload:
 
 The `Running` message says whether the bootstrap reused the base image's Docker and NVIDIA runtime or installed them. The controller resolves `workloadID` as `<namespace>/<podUID>` and updates the durable binding:
 
-- `phase=Running` -> `CloudPodBinding.status.phase=Running` with `Ready=True/RunnerRunning`
-- `phase=Succeeded` -> `CloudPodBinding.status.phase=Succeeded`
-- `phase=Failed` -> `CloudPodBinding.status.phase=Failed` with a `RunnerExitCode` condition unless the payload supplies a more specific `reason`
+- `phase=Running` -> `CloudPodBinding.status.phase=Running` with `Ready=True/RunnerRunning` and `RunnerCallback=True`
+- `phase=Succeeded` -> `CloudPodBinding.status.phase=Succeeded`, `exitCode=0`, and `RunnerCallback=True`
+- `phase=Failed` -> `CloudPodBinding.status.phase=Failed` with a `RunnerExitCode` condition (unless the payload supplies a more specific `reason`), `exitCode` when non-zero, and `RunnerCallback=True`
 
-For backward compatibility, payloads without `phase` are still interpreted from `exitCode`: `0` means `Succeeded`, non-zero means `Failed`.
+For backward compatibility, payloads without `phase` are still interpreted from `exitCode`: `0` means `Succeeded`, non-zero means `Failed`. Duplicate or late callbacks after a binding reaches a terminal phase (`Succeeded`/`Failed`) or begins deleting are ignored idempotently.
+
+### Timeout and Failure Semantics
+
+- **Callback auth failure**: missing or invalid `X-NeoCloud-Runner-Signature`, or a timestamp outside the 10-minute skew window, is rejected with HTTP `401` without mutating the binding.
+- **Bootstrap / runner timeout**: when `--runner-bootstrap-timeout` (`GPU_BURST_RUNNER_BOOTSTRAP_TIMEOUT`) is set to a positive duration, newly launched VM-runner workloads (marked `RunnerCallback=False/RunnerPending` at creation) that remain `Running` past that duration from `StartedAt` without receiving a callback are marked `Failed` with `ProviderError=True/RunnerTimeout`, `Ready=False/RunnerTimeout`, and `Terminal=True` so terminal cleanup can reclaim the VM. Non-VM providers, callback-free workloads, and pre-upgrade bindings without `RunnerCallback` are never timed out.
+- **Bootstrap failure**: cloud-init posts `phase=Failed` with a non-zero `exitCode` and detail `message`, which transitions the binding to `Failed` with `ProviderError=True`.
 
 ### Authentication
 
@@ -105,5 +111,5 @@ The HMAC key is the configured callback secret. The controller rejects missing s
 - Callback signing is supported, but secret delivery is still operator-managed env/flag configuration.
 - No checkpoint hook.
 - No retry or timeout supervisor on the VM.
-- Phase-aware callback exists for `Running`, `Succeeded` and `Failed`; periodic heartbeat timestamps and timeout policy are still not implemented.
+- Phase-aware callback (`Running`, `Succeeded`, `Failed`) and bootstrap timeout (`--runner-bootstrap-timeout`) are supported; periodic mid-run heartbeat renewal is not yet implemented.
 - No structured runner binary yet; Phase 4 uses shell/cloud-init only.

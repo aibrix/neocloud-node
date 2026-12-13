@@ -82,6 +82,7 @@ type Options struct {
 	TLSKeyFile               string
 	RunnerCallbackListenAddr string
 	RunnerCallbackSecret     string
+	RunnerBootstrapTimeout   time.Duration
 
 	RunPodAPIKey  string
 	RunPodBaseURL string
@@ -158,6 +159,8 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 			"GPU_BURST_RUNNER_CALLBACK_ADDR", ""),
 		RunnerCallbackSecret: envOr(getenv,
 			"GPU_BURST_RUNNER_CALLBACK_SECRET", ""),
+		RunnerBootstrapTimeout: durationEnv(getenv,
+			"GPU_BURST_RUNNER_BOOTSTRAP_TIMEOUT", 0),
 
 		RunPodAPIKey:  envOr(getenv, "RUNPOD_API_KEY", ""),
 		RunPodBaseURL: envOr(getenv, "GPU_BURST_RUNPOD_BASE_URL", ""),
@@ -230,6 +233,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	fs.StringVar(&options.TLSKeyFile, "tls-key-file", options.TLSKeyFile, "TLS key file for kubelet API")
 	fs.StringVar(&options.RunnerCallbackListenAddr, "runner-callback-addr", options.RunnerCallbackListenAddr, "plain HTTP listen address for VM runner status callbacks; empty disables it")
 	fs.StringVar(&options.RunnerCallbackSecret, "runner-callback-secret", options.RunnerCallbackSecret, "shared HMAC secret required for VM runner status callbacks; empty permits unsigned callbacks")
+	fs.DurationVar(&options.RunnerBootstrapTimeout, "runner-bootstrap-timeout", options.RunnerBootstrapTimeout, "fail a running binding if no VM runner callback arrives within this duration after startup; 0 disables timeout")
 	fs.StringVar(&options.RunPodAPIKey, "runpod-api-key", options.RunPodAPIKey, "RunPod API key")
 	fs.StringVar(&options.RunPodBaseURL, "runpod-base-url", options.RunPodBaseURL, "RunPod REST API base URL")
 	fs.StringVar(&options.LambdaAPIKey, "lambda-api-key", options.LambdaAPIKey, "Lambda Cloud API key")
@@ -549,23 +553,24 @@ func newVKProviderConfig(
 ) vk.Config {
 	adapters := configuredProviderAdapters(options.Provider, primaryAdapter, fallbackAdapters)
 	providerConfig := vk.Config{
-		LogReaders:           providerLogReaders(options.Provider, primaryAdapter, fallbackAdapters),
-		Store:                store,
-		Adapter:              primaryAdapter,
-		FallbackAdapters:     adapters,
-		FallbackOrder:        fallbackOrder,
-		CandidatePlanner:     candidatePlanner,
-		EnvSourceReader:      kube.NewEnvSourceReader(kubeClient.CoreV1()),
-		LaunchGuard:          launchGuard(options),
-		NodeName:             options.NodeName,
-		ClusterID:            options.ClusterID,
-		EventRecorder:        newEventRecorder(kubeClient, "neocloud-node/"+options.Provider),
-		PodClient:            kubeClient.CoreV1(),
-		ServiceClient:        kubeClient.CoreV1(),
-		EndpointSliceClient:  kubeClient.DiscoveryV1(),
-		StatusSyncContext:    ctx,
-		StatusSyncInterval:   options.StatusSyncInterval,
-		TerminalCleanupDelay: options.TerminalCleanupDelay,
+		LogReaders:             providerLogReaders(options.Provider, primaryAdapter, fallbackAdapters),
+		Store:                  store,
+		Adapter:                primaryAdapter,
+		FallbackAdapters:       adapters,
+		FallbackOrder:          fallbackOrder,
+		CandidatePlanner:       candidatePlanner,
+		EnvSourceReader:        kube.NewEnvSourceReader(kubeClient.CoreV1()),
+		LaunchGuard:            launchGuard(options),
+		NodeName:               options.NodeName,
+		ClusterID:              options.ClusterID,
+		EventRecorder:          newEventRecorder(kubeClient, "neocloud-node/"+options.Provider),
+		PodClient:              kubeClient.CoreV1(),
+		ServiceClient:          kubeClient.CoreV1(),
+		EndpointSliceClient:    kubeClient.DiscoveryV1(),
+		StatusSyncContext:      ctx,
+		StatusSyncInterval:     options.StatusSyncInterval,
+		TerminalCleanupDelay:   options.TerminalCleanupDelay,
+		RunnerBootstrapTimeout: options.RunnerBootstrapTimeout,
 	}
 	if options.StatusSyncInterval > 0 {
 		// Retries run on the status sync; without it a Pod would wait forever.
@@ -1023,6 +1028,9 @@ func validateOptions(options Options) error {
 	}
 	if options.TerminalCleanupDelay < 0 {
 		return errors.New("terminal cleanup delay cannot be negative")
+	}
+	if options.RunnerBootstrapTimeout < 0 {
+		return errors.New("runner bootstrap timeout cannot be negative")
 	}
 	if options.CreateRetryWindow < 0 {
 		return errors.New("create retry window cannot be negative")

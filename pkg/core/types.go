@@ -102,9 +102,13 @@ const (
 	ConditionDeleteFailure   ConditionType = "DeleteFailure"
 	ConditionRemoteDeleted   ConditionType = "RemoteDeleted"
 	ConditionPreempted       ConditionType = "Preempted"
+	ConditionRunnerCallback  ConditionType = "RunnerCallback"
 )
 
-const ReasonPreempted = "Preempted"
+const (
+	ReasonPreempted     = "Preempted"
+	ReasonRunnerTimeout = "RunnerTimeout"
+)
 
 type ConditionStatus string
 

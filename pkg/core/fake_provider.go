@@ -42,6 +42,9 @@ type RemoteResource struct {
 	// reports more than a phase, for example why a remote workload failed.
 	StatusReason  string
 	StatusMessage string
+	// RunnerCallbackExpected marks a VM-backed workload launched with a runner
+	// callback URL so bootstrap timeout only applies to workloads expecting one.
+	RunnerCallbackExpected bool
 	// ContainerUptime is how long the container has run, or zero when
 	// unknown. It is informational: a provider may report a lower value
 	// without a restart.
