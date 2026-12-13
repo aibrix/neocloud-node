@@ -632,27 +632,34 @@ type instancesV1Response struct {
 }
 
 type instance struct {
-	ID             identifier  `json:"id"`
-	AskContractID  identifier  `json:"ask_contract_id"`
-	Label          string      `json:"label"`
-	ActualStatus   string      `json:"actual_status"`
-	CurState       string      `json:"cur_state"`
-	IntendedStatus string      `json:"intended_status"`
-	StatusMsg      string      `json:"status_msg"`
-	GPUName        string      `json:"gpu_name"`
-	NumGPUs        numberValue `json:"num_gpus"`
-	GPURAM         numberValue `json:"gpu_ram"`
-	DPHTotal       numberValue `json:"dph_total"`
-	DPHTotalAdj    numberValue `json:"dph_total_adj"`
-	BidPrice       numberValue `json:"bid_price"`
-	MinBid         numberValue `json:"min_bid"`
-	IsBid          bool        `json:"is_bid"`
-	Geolocation    string      `json:"geolocation"`
-	MachineID      identifier  `json:"machine_id"`
-	Verification   string      `json:"verification"`
-	Image          string      `json:"image"`
-	ImageUUID      string      `json:"image_uuid"`
-	DiskSpace      numberValue `json:"disk_space"`
+	ID             identifier               `json:"id"`
+	AskContractID  identifier               `json:"ask_contract_id"`
+	Label          string                   `json:"label"`
+	ActualStatus   string                   `json:"actual_status"`
+	CurState       string                   `json:"cur_state"`
+	IntendedStatus string                   `json:"intended_status"`
+	StatusMsg      string                   `json:"status_msg"`
+	GPUName        string                   `json:"gpu_name"`
+	NumGPUs        numberValue              `json:"num_gpus"`
+	GPURAM         numberValue              `json:"gpu_ram"`
+	DPHTotal       numberValue              `json:"dph_total"`
+	DPHTotalAdj    numberValue              `json:"dph_total_adj"`
+	BidPrice       numberValue              `json:"bid_price"`
+	MinBid         numberValue              `json:"min_bid"`
+	IsBid          bool                     `json:"is_bid"`
+	Geolocation    string                   `json:"geolocation"`
+	MachineID      identifier               `json:"machine_id"`
+	Verification   string                   `json:"verification"`
+	Image          string                   `json:"image"`
+	ImageUUID      string                   `json:"image_uuid"`
+	DiskSpace      numberValue              `json:"disk_space"`
+	PublicIPAddr   string                   `json:"public_ipaddr"`
+	Ports          map[string][]portBinding `json:"ports"`
+}
+
+type portBinding struct {
+	HostIP   string     `json:"HostIp"`
+	HostPort identifier `json:"HostPort"`
 }
 
 func (i instance) isDeleted() bool {
@@ -733,11 +740,96 @@ func remoteFromInstance(instance instance, idempotencyKey string, request core.W
 		Provider:       providerName,
 		Phase:          phase,
 		Request:        request,
+		Endpoints:      endpointsFromInstance(instance, phase, request),
 		HourlyCost:     instanceHourlyCost(instance),
 		CostSource:     instanceCostSource(instance),
 		StatusReason:   statusReason,
 		StatusMessage:  statusMessage,
 	}
+}
+
+func endpointsFromInstance(instance instance, phase core.RemotePhase, request core.WorkloadRequest) []core.Endpoint {
+	if phase != core.RemoteRunning {
+		return nil
+	}
+	host := strings.TrimSpace(instance.PublicIPAddr)
+	if host == "" || len(instance.Ports) == 0 {
+		return nil
+	}
+	var allowedTCP map[int]struct{}
+	if len(request.Ports) > 0 {
+		allowedTCP = make(map[int]struct{}, len(request.Ports))
+		for _, port := range request.Ports {
+			proto := strings.ToUpper(strings.TrimSpace(port.Protocol))
+			if proto != "" && proto != "TCP" {
+				continue
+			}
+			if port.ContainerPort > 0 && port.ContainerPort <= 65535 {
+				allowedTCP[port.ContainerPort] = struct{}{}
+			}
+		}
+		if len(allowedTCP) == 0 {
+			return nil
+		}
+	}
+
+	var endpoints []core.Endpoint
+	for key, bindings := range instance.Ports {
+		containerPort, proto, ok := parseVastPortKey(key)
+		if !ok || proto != "TCP" {
+			continue
+		}
+		if allowedTCP != nil {
+			if _, wanted := allowedTCP[containerPort]; !wanted {
+				continue
+			}
+		}
+		publicPort, ok := firstValidHostPort(bindings)
+		if !ok {
+			continue
+		}
+		endpoints = append(endpoints, core.Endpoint{
+			ContainerPort: containerPort,
+			Protocol:      "TCP",
+			Host:          host,
+			Port:          publicPort,
+		})
+	}
+	sort.Slice(endpoints, func(i, j int) bool {
+		return endpoints[i].ContainerPort < endpoints[j].ContainerPort
+	})
+	return endpoints
+}
+
+func parseVastPortKey(key string) (int, string, bool) {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return 0, "", false
+	}
+	portText, protoText, hasProto := strings.Cut(trimmed, "/")
+	proto := "TCP"
+	if hasProto {
+		proto = strings.ToUpper(strings.TrimSpace(protoText))
+		if proto == "" {
+			return 0, "", false
+		}
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(portText))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, "", false
+	}
+	return port, proto, true
+}
+
+func firstValidHostPort(bindings []portBinding) (int, bool) {
+	for _, binding := range bindings {
+		port, err := strconv.Atoi(strings.TrimSpace(binding.HostPort.String()))
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		return port, true
+	}
+	return 0, false
 }
 
 func preemptionStatus(instance instance, phase core.RemotePhase) (string, string) {

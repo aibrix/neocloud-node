@@ -812,3 +812,96 @@ func TestClientCreateWrapsBatchCommandForExitCodeCallback(t *testing.T) {
 		t.Fatalf("captured serving onstart = %q, want vllm", captured.OnStart)
 	}
 }
+
+func TestClientGetExportsPublicTCPEndpoints(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/instances/42/":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"instances": map[string]any{
+					"id":            42,
+					"label":         "neocloud-node-vllm",
+					"actual_status": "running",
+					"public_ipaddr": "91.150.160.38",
+					"ports": map[string]any{
+						"8000/tcp": []map[string]any{
+							{"HostIp": "0.0.0.0", "HostPort": "11390"},
+							{"HostIp": "::", "HostPort": "11390"},
+						},
+						"8080/tcp": []map[string]any{
+							{"HostIp": "0.0.0.0", "HostPort": 11391},
+						},
+						"22/tcp": []map[string]any{
+							{"HostIp": "0.0.0.0", "HostPort": "11389"},
+						},
+						"9000/udp": []map[string]any{
+							{"HostIp": "0.0.0.0", "HostPort": "11392"},
+						},
+					},
+				},
+			})
+		case "/instances/43/":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"instances": map[string]any{
+					"id":            43,
+					"label":         "neocloud-node-stopped",
+					"actual_status": "exited",
+					"public_ipaddr": "91.150.160.38",
+					"ports": map[string]any{
+						"8000/tcp": []map[string]any{
+							{"HostIp": "0.0.0.0", "HostPort": "11390"},
+						},
+					},
+				},
+			})
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{APIKey: "test-key", BaseURL: server.URL, HTTPClient: server.Client()})
+
+	// Get exports all valid mapped TCP ports sorted (ignoring UDP).
+	got, err := client.Get(context.Background(), "42")
+	if err != nil {
+		t.Fatalf("Get(42) error = %v", err)
+	}
+	wantAll := []core.Endpoint{
+		{ContainerPort: 22, Protocol: "TCP", Host: "91.150.160.38", Port: 11389},
+		{ContainerPort: 8000, Protocol: "TCP", Host: "91.150.160.38", Port: 11390},
+		{ContainerPort: 8080, Protocol: "TCP", Host: "91.150.160.38", Port: 11391},
+	}
+	if len(got.Endpoints) != len(wantAll) {
+		t.Fatalf("got.Endpoints = %+v, want %+v", got.Endpoints, wantAll)
+	}
+	for i := range wantAll {
+		if got.Endpoints[i] != wantAll[i] {
+			t.Fatalf("got.Endpoints[%d] = %+v, want %+v", i, got.Endpoints[i], wantAll[i])
+		}
+	}
+
+	// When request ports are declared (e.g. during Create), filter to requested TCP ports.
+	filtered := endpointsFromInstance(instance{
+		PublicIPAddr: "91.150.160.38",
+		Ports: map[string][]portBinding{
+			"22/tcp":   {{HostIP: "0.0.0.0", HostPort: identifier{value: "11389"}}},
+			"8000/tcp": {{HostIP: "0.0.0.0", HostPort: identifier{value: "11390"}}},
+			"9000/udp": {{HostIP: "0.0.0.0", HostPort: identifier{value: "11392"}}},
+		},
+	}, core.RemoteRunning, core.WorkloadRequest{
+		Ports: []core.Port{{ContainerPort: 8000, Protocol: "TCP"}},
+	})
+	if len(filtered) != 1 || filtered[0] != (core.Endpoint{ContainerPort: 8000, Protocol: "TCP", Host: "91.150.160.38", Port: 11390}) {
+		t.Fatalf("filtered endpoints = %+v, want single 8000/TCP endpoint", filtered)
+	}
+
+	// Stopped instances must not export endpoints.
+	stopped, err := client.Get(context.Background(), "43")
+	if err != nil {
+		t.Fatalf("Get(43) error = %v", err)
+	}
+	if len(stopped.Endpoints) != 0 {
+		t.Fatalf("stopped.Endpoints = %+v, want empty", stopped.Endpoints)
+	}
+}
