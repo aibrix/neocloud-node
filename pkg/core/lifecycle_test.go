@@ -1706,6 +1706,183 @@ func TestTerminalCleanupDoesNotOverwriteConcurrentDeletion(t *testing.T) {
 	}
 }
 
+type runnerCallbackProvider struct {
+	*FakeProvider
+}
+
+func (p *runnerCallbackProvider) Create(ctx context.Context, idempotencyKey string, request WorkloadRequest) (RemoteResource, error) {
+	remote, err := p.FakeProvider.Create(ctx, idempotencyKey, request)
+	if err != nil {
+		return RemoteResource{}, err
+	}
+	remote.RunnerCallbackExpected = true
+	return remote, nil
+}
+
+func TestRunnerBootstrapTimeoutFailsStuckVMAndRespectsCallback(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+	t.Run("times out when VM runner callback never arrives", func(t *testing.T) {
+		store := NewMemoryBindingStore()
+		fake := NewFakeProvider("lambda")
+		provider := &runnerCallbackProvider{FakeProvider: fake}
+		now := base
+		service := NewLifecycleService(store, provider, WithRunnerBootstrapTimeout(10*time.Minute))
+		service.now = func() time.Time { return now }
+
+		binding, err := service.EnsureCreated(ctx, Binding{
+			Namespace:   "default",
+			Name:        "vm-stuck",
+			WorkloadUID: "uid-vm-stuck",
+			Request: WorkloadRequest{
+				Image:    "example.com/train:latest",
+				GPUCount: 1,
+				Provider: "lambda",
+			},
+		})
+		if err != nil {
+			t.Fatalf("EnsureCreated() error = %v", err)
+		}
+		if err := fake.SetStatus(binding.RemoteID, RemoteRunning, "", ""); err != nil {
+			t.Fatalf("SetStatus() error = %v", err)
+		}
+
+		// First sync observes Running and records StartedAt = base.
+		synced, err := service.SyncStatus(ctx, "default", "uid-vm-stuck")
+		if err != nil {
+			t.Fatalf("SyncStatus(t0) error = %v", err)
+		}
+		if synced.Phase != BindingRunning {
+			t.Fatalf("phase at t0 = %s, want Running", synced.Phase)
+		}
+
+		// Before timeout: stays Running.
+		now = base.Add(9 * time.Minute)
+		synced, err = service.SyncStatus(ctx, "default", "uid-vm-stuck")
+		if err != nil {
+			t.Fatalf("SyncStatus(9m) error = %v", err)
+		}
+		if synced.Phase != BindingRunning {
+			t.Fatalf("phase at 9m = %s, want Running", synced.Phase)
+		}
+
+		// Past timeout: transitions to Failed with ReasonRunnerTimeout and Terminal=True.
+		now = base.Add(10 * time.Minute)
+		synced, err = service.SyncStatus(ctx, "default", "uid-vm-stuck")
+		if err != nil {
+			t.Fatalf("SyncStatus(10m) error = %v", err)
+		}
+		if synced.Phase != BindingFailed {
+			t.Fatalf("phase at 10m = %s, want Failed", synced.Phase)
+		}
+		cond := FindCondition(synced.Conditions, ConditionProviderError)
+		if cond == nil || cond.Status != ConditionTrue || cond.Reason != ReasonRunnerTimeout {
+			t.Fatalf("provider error condition = %#v, want RunnerTimeout", cond)
+		}
+		term := FindCondition(synced.Conditions, ConditionTerminal)
+		if term == nil || term.Status != ConditionTrue {
+			t.Fatalf("terminal condition = %#v, want True", term)
+		}
+	})
+
+	t.Run("does not time out after runner Running callback arrives", func(t *testing.T) {
+		store := NewMemoryBindingStore()
+		fake := NewFakeProvider("lambda")
+		provider := &runnerCallbackProvider{FakeProvider: fake}
+		now := base
+		service := NewLifecycleService(store, provider, WithRunnerBootstrapTimeout(10*time.Minute))
+		service.now = func() time.Time { return now }
+
+		binding, err := service.EnsureCreated(ctx, Binding{
+			Namespace:   "default",
+			Name:        "vm-ok",
+			WorkloadUID: "uid-vm-ok",
+			Request: WorkloadRequest{
+				Image:    "example.com/train:latest",
+				GPUCount: 1,
+				Provider: "lambda",
+			},
+		})
+		if err != nil {
+			t.Fatalf("EnsureCreated() error = %v", err)
+		}
+		if err := fake.SetStatus(binding.RemoteID, RemoteRunning, "", ""); err != nil {
+			t.Fatalf("SetStatus() error = %v", err)
+		}
+		if _, err := service.SyncStatus(ctx, "default", "uid-vm-ok"); err != nil {
+			t.Fatalf("SyncStatus(t0) error = %v", err)
+		}
+		if _, err := RecordRunnerStatus(ctx, store, "default", "uid-vm-ok", RunnerStatus{
+			Phase:   RunnerPhaseRunning,
+			Message: "docker run started",
+		}); err != nil {
+			t.Fatalf("RecordRunnerStatus(Running) error = %v", err)
+		}
+
+		now = base.Add(30 * time.Minute)
+		synced, err := service.SyncStatus(ctx, "default", "uid-vm-ok")
+		if err != nil {
+			t.Fatalf("SyncStatus(30m) error = %v", err)
+		}
+		if synced.Phase != BindingRunning {
+			t.Fatalf("phase at 30m = %s, want Running after callback", synced.Phase)
+		}
+
+		// Terminal callback records exit code.
+		done, err := RecordRunnerStatus(ctx, store, "default", "uid-vm-ok", RunnerStatus{
+			Phase:    RunnerPhaseFailed,
+			ExitCode: 137,
+			Message:  "OOMKilled",
+		})
+		if err != nil {
+			t.Fatalf("RecordRunnerStatus(Failed) error = %v", err)
+		}
+		if done.ExitCode == nil || *done.ExitCode != 137 {
+			t.Fatalf("ExitCode = %v, want 137", done.ExitCode)
+		}
+	})
+
+	t.Run("does not time out non-VM or callback-free workloads", func(t *testing.T) {
+		store := NewMemoryBindingStore()
+		provider := NewFakeProvider("runpod")
+		now := base
+		service := NewLifecycleService(store, provider, WithRunnerBootstrapTimeout(10*time.Minute))
+		service.now = func() time.Time { return now }
+
+		binding, err := service.EnsureCreated(ctx, Binding{
+			Namespace:   "default",
+			Name:        "runpod-serve",
+			WorkloadUID: "uid-runpod-serve",
+			Request: WorkloadRequest{
+				Image:    "vllm/vllm-openai:latest",
+				GPUCount: 1,
+				Provider: "runpod",
+			},
+		})
+		if err != nil {
+			t.Fatalf("EnsureCreated() error = %v", err)
+		}
+		if err := provider.SetStatus(binding.RemoteID, RemoteRunning, "", ""); err != nil {
+			t.Fatalf("SetStatus() error = %v", err)
+		}
+		if _, err := service.SyncStatus(ctx, "default", "uid-runpod-serve"); err != nil {
+			t.Fatalf("SyncStatus(t0) error = %v", err)
+		}
+
+		now = base.Add(time.Hour)
+		synced, err := service.SyncStatus(ctx, "default", "uid-runpod-serve")
+		if err != nil {
+			t.Fatalf("SyncStatus(1h) error = %v", err)
+		}
+		if synced.Phase != BindingRunning {
+			t.Fatalf("phase at 1h = %s, want Running for non-VM provider", synced.Phase)
+		}
+	})
+}
+
 type cleanupConcurrentStore struct {
 	BindingStore
 	raced bool

@@ -65,6 +65,9 @@ type Config struct {
 	StatusSyncContext    context.Context
 	StatusSyncInterval   time.Duration
 	TerminalCleanupDelay time.Duration
+	// RunnerBootstrapTimeout fails a running binding if no VM runner callback
+	// arrives within this duration after StartedAt. Zero disables the timeout.
+	RunnerBootstrapTimeout time.Duration
 	// CreateRetryWindow keeps a Pod Pending and retries its create while the
 	// provider has no capacity, up to this long. Zero fails the Pod at once.
 	CreateRetryWindow time.Duration
@@ -122,6 +125,7 @@ func NewProvider(config Config) (*Provider, error) {
 
 	options := []core.LifecycleOption{
 		core.WithTerminalCleanupDelay(config.TerminalCleanupDelay),
+		core.WithRunnerBootstrapTimeout(config.RunnerBootstrapTimeout),
 		core.WithCreateRetryWindow(config.CreateRetryWindow),
 		core.WithClusterID(config.ClusterID),
 	}

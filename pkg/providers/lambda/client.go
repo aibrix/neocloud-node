@@ -92,6 +92,7 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 			if existing, findErr := c.FindByExternalName(ctx, name); findErr == nil {
 				existing.IdempotencyKey = idempotencyKey
 				existing.Request = request
+				existing.RunnerCallbackExpected = c.callbackURL != ""
 				return existing, nil
 			}
 		}
@@ -106,11 +107,12 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 		}
 	}
 	return core.RemoteResource{
-		ID:             response.Data.InstanceIDs[0],
-		IdempotencyKey: idempotencyKey,
-		Provider:       providerName,
-		Phase:          core.RemotePending,
-		Request:        request,
+		ID:                     response.Data.InstanceIDs[0],
+		IdempotencyKey:         idempotencyKey,
+		Provider:               providerName,
+		Phase:                  core.RemotePending,
+		Request:                request,
+		RunnerCallbackExpected: c.callbackURL != "",
 	}, nil
 }
 
