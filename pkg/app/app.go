@@ -100,6 +100,7 @@ type Options struct {
 	VastDiskGB             float64
 	VastMinimumReliability float64
 	VastOfferLimit         int
+	VastCallbackURL        string
 
 	RequireMaxPrice bool
 	MaxGPUCount     int
@@ -178,6 +179,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 		VastDiskGB:             floatEnv(getenv, "GPU_BURST_VAST_DISK_GB", 20),
 		VastMinimumReliability: floatEnv(getenv, "GPU_BURST_VAST_MIN_RELIABILITY", 0.95),
 		VastOfferLimit:         intEnv(getenv, "GPU_BURST_VAST_OFFER_LIMIT", 100),
+		VastCallbackURL:        envOr(getenv, "GPU_BURST_VAST_CALLBACK_URL", ""),
 
 		KubeletAPIEnabled: boolEnv(getenv, "GPU_BURST_ENABLE_KUBELET_API", false),
 		RequireMaxPrice:   boolEnv(getenv, "GPU_BURST_REQUIRE_MAX_PRICE", false),
@@ -248,6 +250,7 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	fs.Float64Var(&options.VastDiskGB, "vast-disk-gb", options.VastDiskGB, "default Vast.ai local disk size in GiB")
 	fs.Float64Var(&options.VastMinimumReliability, "vast-min-reliability", options.VastMinimumReliability, "minimum Vast.ai host reliability greater than 0 and at most 1")
 	fs.IntVar(&options.VastOfferLimit, "vast-offer-limit", options.VastOfferLimit, "maximum Vast.ai offers considered per search")
+	fs.StringVar(&options.VastCallbackURL, "vast-callback-url", options.VastCallbackURL, "runner status callback URL injected into Vast.ai batch containers for exit-code reporting")
 	fs.BoolVar(&options.RequireMaxPrice, "require-max-price", options.RequireMaxPrice, "reject pods without max price annotation")
 	fs.IntVar(&options.MaxGPUCount, "max-gpu-count", intEnv(getenv, "GPU_BURST_MAX_GPU_COUNT", 0), "maximum GPUs per pod; 0 disables the guard")
 	fs.IntVar(&options.MaxPorts, "max-ports", intEnv(getenv, "GPU_BURST_MAX_PORTS", 0), "maximum exposed container ports per pod; 0 disables the guard")
@@ -820,6 +823,8 @@ func providerAdapterFor(options Options, provider string) (core.ProviderAdapter,
 			DiskGB:             options.VastDiskGB,
 			MinimumReliability: options.VastMinimumReliability,
 			OfferLimit:         options.VastOfferLimit,
+			CallbackURL:        options.VastCallbackURL,
+			CallbackSecret:     options.RunnerCallbackSecret,
 		}), nil
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", provider)

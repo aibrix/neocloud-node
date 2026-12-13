@@ -745,3 +745,70 @@ func TestCatalogCandidatesPreserveVastCreateSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestClientCreateWrapsBatchCommandForExitCodeCallback(t *testing.T) {
+	t.Parallel()
+
+	var captured createInstanceRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/instances/":
+			_, _ = w.Write([]byte(`{"instances":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/bundles/":
+			_, _ = w.Write([]byte(`{"offers":[{"id":77,"gpu_name":"GTX 1080","num_gpus":1,"dph_total":0.05}]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/asks/77/":
+			_ = json.NewDecoder(r.Body).Decode(&captured)
+			_, _ = w.Write([]byte(`{"success":true,"new_contract":999}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:        server.URL,
+		V1BaseURL:      server.URL,
+		APIKey:         "token",
+		CallbackURL:    "https://controller.example.com/neocloud-node/v1/runner/status",
+		CallbackSecret: "s3cr3t",
+	})
+
+	remote, err := client.Create(context.Background(), core.ManagedIdempotencyKey("cluster-a", "ml", "uid-job-1"), core.WorkloadRequest{
+		Image:         "python:3.11",
+		Command:       []string{"python3", "train.py"},
+		Args:          []string{"--epochs", "1"},
+		GPUCount:      1,
+		RestartPolicy: string(core.RestartPolicyNever),
+	})
+	if err != nil {
+		t.Fatalf("Create(batch) error = %v", err)
+	}
+	if !remote.RunnerCallbackExpected {
+		t.Fatal("RunnerCallbackExpected = false, want true for wrapped batch workload")
+	}
+	if captured.OnStart != "/bin/sh" || len(captured.Args) != 2 || captured.Args[0] != "-c" || !strings.Contains(captured.Args[1], `'python3' 'train.py' '--epochs' '1'`) {
+		t.Fatalf("captured batch command = onstart=%q args=%#v", captured.OnStart, captured.Args)
+	}
+	if !strings.Contains(captured.Args[1], `"ml/uid-job-1"`) {
+		t.Fatalf("wrapper script missing workload identity ml/uid-job-1: %s", captured.Args[1])
+	}
+
+	// Serving workload (RestartPolicyAlways) must not be wrapped.
+	captured = createInstanceRequest{}
+	serving, err := client.Create(context.Background(), core.ManagedIdempotencyKey("cluster-a", "ml", "uid-serve-1"), core.WorkloadRequest{
+		Image:         "vllm/vllm-openai:latest",
+		Command:       []string{"vllm", "serve"},
+		Args:          []string{"Qwen/Qwen2.5-0.5B"},
+		GPUCount:      1,
+		RestartPolicy: string(core.RestartPolicyAlways),
+	})
+	if err != nil {
+		t.Fatalf("Create(serving) error = %v", err)
+	}
+	if serving.RunnerCallbackExpected {
+		t.Fatal("RunnerCallbackExpected = true, want false for Always serving workload")
+	}
+	if captured.OnStart != "vllm" {
+		t.Fatalf("captured serving onstart = %q, want vllm", captured.OnStart)
+	}
+}

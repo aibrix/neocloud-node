@@ -92,8 +92,12 @@ container:
 
 When RunPod stops the container because of the policy, it reports the exit
 code: the Pod becomes `Succeeded` after exit code 0, and `Failed` with reason
-`Error` and the code in the message otherwise. The container status still
-reports exit code 1 for any failure.
+`Error`, the code in the message, and `terminated.exitCode` set otherwise.
+On Vast.ai, when `--vast-callback-url` is configured, `restartPolicy: Never`
+Pods with an explicit `command` are wrapped in a `/bin/sh` launcher that reports
+`Running` and the container's exit code (`Succeeded` on 0, `Failed` with
+`exitCode` otherwise) through the signed runner callback endpoint (requires
+`curl`, and `python3` when `--runner-callback-secret` is set, in the image).
 
 Remote workloads created before the policy was passed run with RunPod's
 default `ALWAYS`. For those, a restart of a `Never` or `OnFailure` Pod stops the
