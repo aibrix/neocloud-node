@@ -84,7 +84,7 @@ func requestForOffer(request core.WorkloadRequest, offer Offer) core.WorkloadReq
 	if strings.TrimSpace(offer.GPUMemory) != "" {
 		out.GPUMemory = offer.GPUMemory
 	}
-	if offer.Market != "" && offer.Market != MarketEither {
+	if offer.Market != "" && offer.Market != MarketEither && offer.Market != MarketSpotPreferred {
 		out.MarketType = string(offer.Market)
 	}
 	if len(offer.ProviderHints) > 0 {
@@ -153,6 +153,8 @@ func marketFromRequest(raw string) Market {
 		return MarketOnDemand
 	case core.MarketTypeSpot, "interruptible", "preemptible":
 		return MarketSpot
+	case core.MarketTypeSpotPreferred, "spot_preferred", "prefer-spot", "prefer_spot":
+		return MarketSpotPreferred
 	case string(MarketEither), "any":
 		return MarketEither
 	default:

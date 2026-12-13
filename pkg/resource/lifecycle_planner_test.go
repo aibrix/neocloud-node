@@ -337,3 +337,44 @@ func TestPlannerRejectsConflictingLambdaHint(t *testing.T) {
 		t.Fatalf("matching Lambda hint rejected: %v", err)
 	}
 }
+
+func TestLifecycleCandidatePlannerResolvesSpotPreferredWithOnDemandFallback(t *testing.T) {
+	t.Parallel()
+
+	planner := LifecycleCandidatePlanner{
+		Catalog: CompositeCatalog{
+			AllowPartial: true,
+			Sources: []ProviderOfferSource{
+				StaticCatalog{
+					ProviderName: "mixed",
+					Offers: []Offer{
+						{ID: "runpod-od", Provider: "runpod", Location: "US-TX-3", GPUType: "A40", GPUCount: 1, Market: MarketOnDemand, HourlyPrice: 0.59, Available: true},
+						{ID: "vast-spot", Provider: "vast", Location: "US", GPUType: "A40", GPUCount: 1, Market: MarketSpot, HourlyPrice: 0.35, Available: true},
+					},
+				},
+			},
+		},
+		Policy: Policy{ProviderOrder: []string{"runpod", "vast"}},
+	}
+
+	candidates, err := planner.CreateCandidates(context.Background(), core.Binding{
+		Namespace:   "default",
+		Name:        "serve-replica-0",
+		WorkloadUID: "pod-serve-0",
+		Request: core.WorkloadRequest{
+			Image:         "vllm/vllm-openai:latest",
+			GPUCount:      1,
+			GPUType:       "A40",
+			MarketType:    core.MarketTypeSpotPreferred,
+			RestartPolicy: string(core.RestartPolicyAlways),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateCandidates() error = %v", err)
+	}
+	if len(candidates) != 2 {
+		t.Fatalf("candidates = %#v, want spot primary + on-demand fallback", candidates)
+	}
+	assertCandidate(t, candidates[0], "vast", "US", "A40", core.MarketTypeSpot)
+	assertCandidate(t, candidates[1], "runpod", "US-TX-3", "A40", core.MarketTypeOnDemand)
+}

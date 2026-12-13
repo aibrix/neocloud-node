@@ -358,6 +358,59 @@ func TestUnavailableErrorSummarizesRejectionReasons(t *testing.T) {
 	})
 }
 
+func TestPlannerSpotPreferredRanksSpotAheadOfOnDemandWithFallback(t *testing.T) {
+	t.Parallel()
+
+	planner := Planner{}
+	offers := []Offer{
+		{ID: "runpod-od", Provider: "runpod", GPUType: "A40", GPUCount: 1, Market: MarketOnDemand, HourlyPrice: 0.59, Available: true},
+		{ID: "vast-spot", Provider: "vast", GPUType: "A40", GPUCount: 1, Market: MarketSpot, HourlyPrice: 0.45, Available: true},
+		{ID: "vast-od", Provider: "vast", GPUType: "A40", GPUCount: 1, Market: MarketOnDemand, HourlyPrice: 0.65, Available: true},
+	}
+
+	decision, err := planner.Plan(Intent{
+		GPUCount:    1,
+		GPUType:     "A40",
+		Market:      MarketSpotPreferred,
+		Recoverable: true,
+	}, offers, Policy{ProviderOrder: []string{"runpod", "vast"}})
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if decision.Selected.ID != "vast-spot" {
+		t.Fatalf("selected = %q, want vast-spot", decision.Selected.ID)
+	}
+	if len(decision.Fallback) != 2 || decision.Fallback[0].ID != "runpod-od" || decision.Fallback[1].ID != "vast-od" {
+		t.Fatalf("fallback = %#v, want [runpod-od, vast-od]", decision.Fallback)
+	}
+}
+
+func TestPlannerSpotPreferredFallsBackToOnDemandWhenSpotIneligible(t *testing.T) {
+	t.Parallel()
+
+	planner := Planner{}
+	offers := []Offer{
+		{ID: "vast-spot-unavailable", Provider: "vast", GPUType: "A40", GPUCount: 1, Market: MarketSpot, HourlyPrice: 0.30, Available: false},
+		{ID: "vast-spot-live", Provider: "vast", GPUType: "A40", GPUCount: 1, Market: MarketSpot, HourlyPrice: 0.45, Available: true},
+		{ID: "runpod-od", Provider: "runpod", GPUType: "A40", GPUCount: 1, Market: MarketOnDemand, HourlyPrice: 0.59, Available: true},
+	}
+
+	// Non-recoverable workload rejects spot via safety gate and falls back to on-demand.
+	decision, err := planner.Plan(Intent{
+		GPUCount:    1,
+		GPUType:     "A40",
+		Market:      MarketSpotPreferred,
+		Recoverable: false,
+	}, offers, Policy{})
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if decision.Selected.ID != "runpod-od" {
+		t.Fatalf("selected = %q, want runpod-od when workload is not recoverable", decision.Selected.ID)
+	}
+	assertRejected(t, decision.Rejected, "vast-spot-live", ReasonSpotRequiresRecovery)
+}
+
 func assertRejected(t *testing.T, rejected []RejectedOffer, offerID string, reason RejectionReason) {
 	t.Helper()
 
