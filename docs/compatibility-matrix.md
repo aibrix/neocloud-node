@@ -125,8 +125,13 @@ The first endpoint with an IP address becomes `status.podIP`. It is set once
 and not changed afterwards. Providers usually publish a container port on a
 different public port, so `podIP:containerPort` is reachable only when the
 published port equals the container port. Callers that need the remapped port
-read the annotation. Selector-based Services and kube-proxy forward to
-`podIP:targetPort` and therefore do not work with remapped ports.
+can either read the annotation or reach the Pod through a selector-less
+Kubernetes Service annotated with `cloud.aibrix.ai/pod-selector` (standard
+label selector syntax, for example `app=qwen`). For each matching remote Pod,
+the controller maintains a dedicated `EndpointSlice` carrying the Pod's public
+IP, readiness state, and remapped published port so `kube-proxy` forwards
+in-cluster Service traffic transparently. Services with a `spec.selector` and
+headless Services (`clusterIP: None`) are not modified.
 
 Endpoints are removed from the binding and the annotation once the workload
 stops (`Failed`, `Succeeded`, or deleted remotely), even if the provider still

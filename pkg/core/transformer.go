@@ -16,6 +16,9 @@ const (
 	// AnnotationEndpoints is written by the controller on remote Pods. It holds
 	// a JSON list of published container ports with their public host and port.
 	AnnotationEndpoints = "cloud.aibrix.ai/endpoints"
+	// AnnotationPodSelector is set on a selector-less Service to have the
+	// controller manage per-Pod EndpointSlices with remapped public ports.
+	AnnotationPodSelector = "cloud.aibrix.ai/pod-selector"
 
 	AnnotationRunPodCloudType          = "cloud.aibrix.ai/runpod-cloud-type"
 	AnnotationRunPodTemplateID         = "cloud.aibrix.ai/runpod-template-id"

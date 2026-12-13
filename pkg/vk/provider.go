@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	discoveryv1client "k8s.io/client-go/kubernetes/typed/discovery/v1"
 	stats "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 
 	"github.com/aibrix/neocloud-node/pkg/core"
@@ -55,6 +56,10 @@ type Config struct {
 	// PodClient publishes endpoints and validates persisted Pods during cleanup.
 	// It is required when TerminalCleanupDelay is enabled.
 	PodClient corev1client.PodsGetter
+	// ServiceClient and EndpointSliceClient maintain per-Pod EndpointSlices for
+	// selector-less Services that opt in via cloud.aibrix.ai/pod-selector.
+	ServiceClient       corev1client.ServicesGetter
+	EndpointSliceClient discoveryv1client.EndpointSlicesGetter
 
 	StatusSyncContext    context.Context
 	StatusSyncInterval   time.Duration
@@ -65,14 +70,17 @@ type Config struct {
 }
 
 type Provider struct {
-	logReaders  map[string]core.ProviderLogReader
-	transformer PodTransformer
-	lifecycle   *core.LifecycleService
-	store       core.BindingStore
-	nodeName    string
-	recorder    EventRecorder
-	podClient   corev1client.PodsGetter
-	readiness   *readinessManager
+	logReaders          map[string]core.ProviderLogReader
+	transformer         PodTransformer
+	lifecycle           *core.LifecycleService
+	store               core.BindingStore
+	nodeName            string
+	recorder            EventRecorder
+	podClient           corev1client.PodsGetter
+	serviceClient       corev1client.ServicesGetter
+	endpointSliceClient discoveryv1client.EndpointSlicesGetter
+	syncCtx             context.Context
+	readiness           *readinessManager
 
 	mu               sync.RWMutex
 	uidLocks         [64]sync.Mutex
@@ -130,19 +138,22 @@ func NewProvider(config Config) (*Provider, error) {
 	}
 
 	provider := &Provider{
-		logReaders:       config.LogReaders,
-		transformer:      config.Transformer,
-		store:            config.Store,
-		nodeName:         config.NodeName,
-		recorder:         config.EventRecorder,
-		podClient:        config.PodClient,
-		now:              time.Now,
-		pods:             make(map[string]*corev1.Pod),
-		statusEvents:     make(map[string]statusEvent),
-		createRetries:    make(map[string]createRetry),
-		danglingBackoffs: make(map[string]danglingBackoff),
-		preemptedUIDs:    make(map[string]struct{}),
-		preemptionCount:  make(map[preemptionKey]float64),
+		logReaders:          config.LogReaders,
+		transformer:         config.Transformer,
+		store:               config.Store,
+		nodeName:            config.NodeName,
+		recorder:            config.EventRecorder,
+		podClient:           config.PodClient,
+		serviceClient:       config.ServiceClient,
+		endpointSliceClient: config.EndpointSliceClient,
+		syncCtx:             config.StatusSyncContext,
+		now:                 time.Now,
+		pods:                make(map[string]*corev1.Pod),
+		statusEvents:        make(map[string]statusEvent),
+		createRetries:       make(map[string]createRetry),
+		danglingBackoffs:    make(map[string]danglingBackoff),
+		preemptedUIDs:       make(map[string]struct{}),
+		preemptionCount:     make(map[preemptionKey]float64),
 	}
 	provider.lifecycle = core.NewLifecycleService(config.Store, config.Adapter, append(options,
 		core.WithRemoteCleanupObserver(func(binding core.Binding) {
@@ -190,11 +201,11 @@ func NewProviderFunc(config Config) nodeutil.NewProviderFunc {
 }
 
 func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
-	return p.upsertPod(ctx, pod)
+	return p.upsertPod(ctx, pod, false)
 }
 
 func (p *Provider) UpdatePod(ctx context.Context, pod *corev1.Pod) error {
-	return p.upsertPod(ctx, pod)
+	return p.upsertPod(ctx, pod, false)
 }
 
 func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
@@ -222,6 +233,7 @@ func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 	delete(p.createRetries, key)
 	p.mu.Unlock()
 	p.readiness.stop(key)
+	p.deletePodEndpointSlices(ctx, pod.Namespace, string(pod.UID))
 
 	if cached != nil {
 		terminal := podWithTerminalStatus(cached)
@@ -410,7 +422,7 @@ func (p *Provider) syncCachedPods(ctx context.Context) {
 	}
 }
 
-func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
+func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod, uidLocked bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -467,6 +479,11 @@ func (p *Provider) upsertPod(ctx context.Context, pod *corev1.Pod) error {
 	p.pods[podKey(cached.Namespace, cached.Name)] = cached.DeepCopy()
 	delete(p.createRetries, podKey(cached.Namespace, cached.Name))
 	p.mu.Unlock()
+	if uidLocked {
+		p.syncPodEndpointSlicesLocked(ctx, cached, binding)
+	} else {
+		p.syncPodEndpointSlices(ctx, cached, binding)
+	}
 	p.observePreemption(binding)
 	if !binding.Deleting {
 		p.recordStatusSyncResult(cached, binding)
@@ -515,6 +532,7 @@ func (p *Provider) syncPodStatusWith(ctx context.Context, pod *corev1.Pod, syncS
 		p.pods[key] = synced.DeepCopy()
 	}
 	p.mu.Unlock()
+	p.syncPodEndpointSlices(ctx, synced, binding)
 	if !binding.Deleting {
 		p.recordStatusSyncResult(synced, binding)
 	}
@@ -569,6 +587,7 @@ func (p *Provider) onReadinessChange(key string) {
 		p.pods[key] = cached.DeepCopy()
 	}
 	p.mu.Unlock()
+	p.syncPodEndpointSlicesFromStore(cached)
 	p.notify(cached)
 }
 
