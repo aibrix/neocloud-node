@@ -11,13 +11,17 @@ import (
 
 	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/aibrix/neocloud-node/pkg/core"
 	"github.com/aibrix/neocloud-node/pkg/providers/runpod"
 	burstresource "github.com/aibrix/neocloud-node/pkg/resource"
+	"github.com/aibrix/neocloud-node/pkg/vk"
 )
 
 func TestParseOptionsDefaultsToFakeProviderAndKubernetesStore(t *testing.T) {
@@ -979,5 +983,98 @@ func TestCreateRetryWindowOptions(t *testing.T) {
 				t.Fatalf("window = %s, want %s", options.CreateRetryWindow, tc.want)
 			}
 		})
+	}
+}
+
+type failingCreateProvider struct {
+	err error
+}
+
+func (p failingCreateProvider) Create(context.Context, string, core.WorkloadRequest) (core.RemoteResource, error) {
+	return core.RemoteResource{}, p.err
+}
+
+func (p failingCreateProvider) Get(context.Context, string) (core.RemoteResource, error) {
+	return core.RemoteResource{}, core.ErrRemoteNotFound
+}
+
+func (p failingCreateProvider) Delete(context.Context, string) error {
+	return nil
+}
+
+func TestNewVKProviderConfigIncludesPrimaryAdapterForFallback(t *testing.T) {
+	ctx := context.Background()
+	options, err := ParseOptions([]string{
+		"--provider=runpod",
+		"--runpod-api-key=runpod-key",
+		"--vast-api-key=vast-key",
+		"--fallback-providers=vast",
+		"--placement-offers=provider=runpod,location=AP-JP-1,gpu=A40,count=1,market=on-demand,price=0.50;provider=vast,gpu=GTX 1080,count=1,market=on-demand,price=0.06",
+	}, emptyEnv)
+	if err != nil {
+		t.Fatalf("ParseOptions() error = %v", err)
+	}
+
+	primary := failingCreateProvider{
+		err: &core.ProviderError{
+			Provider:  ProviderRunPod,
+			Operation: "create",
+			Class:     core.ErrorClassCapacity,
+			Message:   "no GPUs available",
+		},
+	}
+	fallback := core.NewFakeProvider(ProviderVast)
+	fallbackAdapters := map[string]core.ProviderAdapter{
+		ProviderVast: fallback,
+	}
+	fallbackOrder := []string{ProviderVast}
+	adapters := configuredProviderAdapters(options.Provider, primary, fallbackAdapters)
+	placementSetup, err := newPlacementPlannerSetup(options, fallbackOrder, adapters)
+	if err != nil {
+		t.Fatalf("newPlacementPlannerSetup() error = %v", err)
+	}
+
+	store := core.NewMemoryBindingStore()
+	kubeClient := kubefake.NewSimpleClientset()
+	cfg := newVKProviderConfig(ctx, options, kubeClient, store, primary, fallbackAdapters, fallbackOrder, placementSetup.Planner)
+	if cfg.FallbackAdapters[ProviderRunPod] == nil || cfg.FallbackAdapters[ProviderVast] == nil {
+		t.Fatalf("FallbackAdapters = %#v, want both runpod and vast", cfg.FallbackAdapters)
+	}
+
+	provider, err := vk.NewProvider(cfg)
+	if err != nil {
+		t.Fatalf("vk.NewProvider() error = %v", err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "fallback-pod",
+			UID:       types.UID("uid-fallback-1"),
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:  "main",
+				Image: "busybox:1.36",
+				Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{
+						corev1.ResourceName(NvidiaGPUResource): resource.MustParse("1"),
+					},
+				},
+			}},
+		},
+	}
+	if err := provider.CreatePod(ctx, pod); err != nil {
+		t.Fatalf("CreatePod() error = %v, want fallback to vast to succeed", err)
+	}
+	binding, err := store.GetByWorkloadUID(ctx, "default", "uid-fallback-1")
+	if err != nil {
+		t.Fatalf("store.GetByWorkloadUID() error = %v", err)
+	}
+	if binding.Placement.Provider != ProviderVast {
+		t.Fatalf("Placement.Provider = %q, want %q", binding.Placement.Provider, ProviderVast)
+	}
+	if len(binding.Attempts) != 1 || binding.Attempts[0].Provider != ProviderRunPod || binding.Attempts[0].Class != core.ErrorClassCapacity {
+		t.Fatalf("Attempts = %#v, want 1 runpod Capacity attempt before fallback", binding.Attempts)
 	}
 }

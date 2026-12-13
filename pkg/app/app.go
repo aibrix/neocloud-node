@@ -340,30 +340,7 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		return nil, err
 	}
 
-	providerConfig := vk.Config{
-		LogReaders:       providerLogReaders(options.Provider, adapter, fallbackAdapters),
-		Store:            store,
-		Adapter:          adapter,
-		FallbackAdapters: fallbackAdapters,
-		FallbackOrder:    fallbackOrder,
-		CandidatePlanner: placementSetup.Planner,
-		EnvSourceReader:  kube.NewEnvSourceReader(kubeClient.CoreV1()),
-		LaunchGuard:      launchGuard(options),
-		NodeName:         options.NodeName,
-		ClusterID:        options.ClusterID,
-		EventRecorder: newEventRecorder(kubeClient,
-			"neocloud-node/"+options.Provider),
-		PodClient:            kubeClient.CoreV1(),
-		ServiceClient:        kubeClient.CoreV1(),
-		EndpointSliceClient:  kubeClient.DiscoveryV1(),
-		StatusSyncContext:    ctx,
-		StatusSyncInterval:   options.StatusSyncInterval,
-		TerminalCleanupDelay: options.TerminalCleanupDelay,
-	}
-	if options.StatusSyncInterval > 0 {
-		// Retries run on the status sync; without it a Pod would wait forever.
-		providerConfig.CreateRetryWindow = options.CreateRetryWindow
-	}
+	providerConfig := newVKProviderConfig(ctx, options, kubeClient, store, adapter, fallbackAdapters, fallbackOrder, placementSetup.Planner)
 
 	nodeOptions := []nodeutil.NodeOpt{
 		nodeutil.WithClient(kubeClient),
@@ -558,6 +535,43 @@ func newPlacementPlannerSetup(options Options, fallbackOrder []string, adapters 
 		setup.Refresher = &refresher
 	}
 	return setup, nil
+}
+
+func newVKProviderConfig(
+	ctx context.Context,
+	options Options,
+	kubeClient kubernetes.Interface,
+	store core.BindingStore,
+	primaryAdapter core.ProviderAdapter,
+	fallbackAdapters map[string]core.ProviderAdapter,
+	fallbackOrder []string,
+	candidatePlanner core.CreateCandidatePlanner,
+) vk.Config {
+	adapters := configuredProviderAdapters(options.Provider, primaryAdapter, fallbackAdapters)
+	providerConfig := vk.Config{
+		LogReaders:           providerLogReaders(options.Provider, primaryAdapter, fallbackAdapters),
+		Store:                store,
+		Adapter:              primaryAdapter,
+		FallbackAdapters:     adapters,
+		FallbackOrder:        fallbackOrder,
+		CandidatePlanner:     candidatePlanner,
+		EnvSourceReader:      kube.NewEnvSourceReader(kubeClient.CoreV1()),
+		LaunchGuard:          launchGuard(options),
+		NodeName:             options.NodeName,
+		ClusterID:            options.ClusterID,
+		EventRecorder:        newEventRecorder(kubeClient, "neocloud-node/"+options.Provider),
+		PodClient:            kubeClient.CoreV1(),
+		ServiceClient:        kubeClient.CoreV1(),
+		EndpointSliceClient:  kubeClient.DiscoveryV1(),
+		StatusSyncContext:    ctx,
+		StatusSyncInterval:   options.StatusSyncInterval,
+		TerminalCleanupDelay: options.TerminalCleanupDelay,
+	}
+	if options.StatusSyncInterval > 0 {
+		// Retries run on the status sync; without it a Pod would wait forever.
+		providerConfig.CreateRetryWindow = options.CreateRetryWindow
+	}
+	return providerConfig
 }
 
 func configuredProviderAdapters(primary string, primaryAdapter core.ProviderAdapter, fallbackAdapters map[string]core.ProviderAdapter) map[string]core.ProviderAdapter {
