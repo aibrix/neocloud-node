@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aibrix/neocloud-node/pkg/core"
+	"github.com/aibrix/neocloud-node/pkg/runner"
 )
 
 const (
@@ -35,6 +36,8 @@ type Config struct {
 	DiskGB             float64
 	MinimumReliability float64
 	OfferLimit         int
+	CallbackURL        string
+	CallbackSecret     string
 }
 
 type Client struct {
@@ -45,6 +48,8 @@ type Client struct {
 	diskGB             float64
 	minimumReliability float64
 	offerLimit         int
+	callbackURL        string
+	callbackSecret     string
 	logPollInterval    time.Duration
 }
 
@@ -83,6 +88,8 @@ func NewClient(config Config) *Client {
 		diskGB:             diskGB,
 		minimumReliability: minimumReliability,
 		offerLimit:         offerLimit,
+		callbackURL:        strings.TrimSpace(config.CallbackURL),
+		callbackSecret:     config.CallbackSecret,
 	}
 }
 
@@ -133,7 +140,21 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 		RunType:       "args",
 		CancelUnavail: true,
 	}
-	if len(request.Command) > 0 {
+	callbackExpected := false
+	if c.callbackURL != "" && runner.SupportsExitCodeWrapper(request) {
+		wrapped, wrapErr := runner.WrapContainerCommand(runner.CloudInitConfig{
+			WorkloadID:     core.WorkloadIdentityFromIdempotencyKey(idempotencyKey),
+			CallbackURL:    c.callbackURL,
+			CallbackSecret: c.callbackSecret,
+			Request:        request,
+		})
+		if wrapErr != nil {
+			return core.RemoteResource{}, unsupportedSpecError("create", wrapErr.Error())
+		}
+		payload.OnStart = wrapped[0]
+		payload.Args = append([]string(nil), wrapped[1:]...)
+		callbackExpected = true
+	} else if len(request.Command) > 0 {
 		payload.OnStart = request.Command[0]
 		payload.Args = append(append([]string(nil), request.Command[1:]...), request.Args...)
 	} else {
@@ -185,14 +206,15 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 	}
 
 	return core.RemoteResource{
-		ID:             remoteID,
-		IdempotencyKey: idempotencyKey,
-		ExternalName:   name,
-		Provider:       providerName,
-		Phase:          core.RemotePending,
-		Request:        request,
-		HourlyCost:     price,
-		CostSource:     offerCostSource(offer, market),
+		ID:                     remoteID,
+		IdempotencyKey:         idempotencyKey,
+		ExternalName:           name,
+		Provider:               providerName,
+		Phase:                  core.RemotePending,
+		Request:                request,
+		HourlyCost:             price,
+		CostSource:             offerCostSource(offer, market),
+		RunnerCallbackExpected: callbackExpected,
 	}, nil
 }
 
