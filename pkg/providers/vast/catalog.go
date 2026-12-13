@@ -2,6 +2,7 @@ package vast
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -47,7 +48,11 @@ func (c *Client) ListOffers(ctx context.Context, intent burstresource.Intent) ([
 	}
 
 	var all []burstresource.Offer
+	var firstErr error
 	for _, market := range markets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		request.MarketType = market
 		searchBody, normalizedMarket, _, err := c.createSearchBody(request, diskGB)
 		if err != nil {
@@ -55,7 +60,13 @@ func (c *Client) ListOffers(ctx context.Context, intent burstresource.Intent) ([
 		}
 		offers, err := c.searchOffers(ctx, searchBody)
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		for _, item := range offers {
 			if item.identifier() == "" || strings.TrimSpace(item.GPUName) == "" || !item.NumGPUs.set || item.NumGPUs.value <= 0 {
@@ -97,6 +108,9 @@ func (c *Client) ListOffers(ctx context.Context, intent burstresource.Intent) ([
 			}
 			all = append(all, offer)
 		}
+	}
+	if len(all) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return all, nil
 }
