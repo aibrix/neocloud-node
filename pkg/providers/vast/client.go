@@ -45,6 +45,7 @@ type Client struct {
 	diskGB             float64
 	minimumReliability float64
 	offerLimit         int
+	logPollInterval    time.Duration
 }
 
 func NewClient(config Config) *Client {

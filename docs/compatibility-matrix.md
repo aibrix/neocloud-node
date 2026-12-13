@@ -254,8 +254,9 @@ that a binding still references as in use.
 
 ## Container logs
 
-Optional RunPod and Lambda backends provide container logs through the kubelet
-HTTPS endpoint. Lambda requires authenticated runner delivery from a new VM.
-See [container logs](container-logs.md) for setup, bounded retention, snapshot
-limitations, supported parameters and control-plane TLS requirements. Exec,
-attach and port-forward remain unsupported.
+Optional RunPod, Lambda, and Vast.ai backends provide container logs through the
+kubelet HTTPS endpoint. Lambda requires authenticated runner delivery from a new
+VM; Vast.ai returns bounded log snapshots (without follow or per-line
+timestamps). See [container logs](container-logs.md) for setup, bounded
+retention, snapshot limitations, supported parameters and control-plane TLS
+requirements. Exec, attach and port-forward remain unsupported.
