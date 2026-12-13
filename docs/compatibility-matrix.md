@@ -49,6 +49,17 @@ Unsupported fields must fail with a stable `UnsupportedSpecError` code and field
 | readiness probe port that is not a declared container port | `UnsupportedReadinessProbe` | `spec.containers[0].readinessProbe.<handler>.port` |
 | `spec.containers[0].securityContext.privileged: true` | `UnsupportedPrivilegedContainer` | `spec.containers[0].securityContext.privileged` |
 
+## Deleting a Pod Whose Create Was Interrupted
+
+A create request can reach the provider without its remote ID ever being
+recorded, for example when the controller stops in between. Deleting the Pod
+then asks the provider for a remote workload named after the binding and
+deletes what it finds, so that no instance is left billing. Every configured
+provider is searched, because a create is dispatched before its attempt is
+recorded and a fallback can land on a provider the binding never names. A
+remote workload that the provider has not made visible yet is not found; the
+orphan sweeper stays the backstop for that window.
+
 ## Missing Capacity
 
 When every provider candidate refuses to create the remote workload because
