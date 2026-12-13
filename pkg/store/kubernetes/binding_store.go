@@ -391,45 +391,51 @@ func hashString(value string) string {
 
 func requestToMap(request core.WorkloadRequest) map[string]interface{} {
 	return map[string]interface{}{
-		"image":            request.Image,
-		"command":          stringSliceToInterface(request.Command),
-		"args":             stringSliceToInterface(request.Args),
-		"env":              stringMapToInterface(request.Env),
-		"envRefs":          envRefsToSlice(request.EnvRefs),
-		"envFrom":          envFromToSlice(request.EnvFrom),
-		"gpuCount":         int64(request.GPUCount),
-		"gpuType":          request.GPUType,
-		"gpuMemory":        request.GPUMemory,
-		"maxPrice":         request.MaxPrice,
-		"marketType":       request.MarketType,
-		"provider":         request.Provider,
-		"regionHint":       request.RegionHint,
-		"restartPolicy":    request.RestartPolicy,
-		"imagePullSecrets": stringSliceToInterface(request.ImagePullSecrets),
-		"ports":            portsToSlice(request.Ports),
-		"providerHints":    stringMapToInterface(request.ProviderHints),
+		"image":                 request.Image,
+		"command":               stringSliceToInterface(request.Command),
+		"args":                  stringSliceToInterface(request.Args),
+		"env":                   stringMapToInterface(request.Env),
+		"envRefs":               envRefsToSlice(request.EnvRefs),
+		"envFrom":               envFromToSlice(request.EnvFrom),
+		"gpuCount":              int64(request.GPUCount),
+		"memoryBytes":           request.MemoryBytes,
+		"ephemeralStorageBytes": request.EphemeralStorageBytes,
+		"cpuMilli":              request.CPUMilli,
+		"gpuType":               request.GPUType,
+		"gpuMemory":             request.GPUMemory,
+		"maxPrice":              request.MaxPrice,
+		"marketType":            request.MarketType,
+		"provider":              request.Provider,
+		"regionHint":            request.RegionHint,
+		"restartPolicy":         request.RestartPolicy,
+		"imagePullSecrets":      stringSliceToInterface(request.ImagePullSecrets),
+		"ports":                 portsToSlice(request.Ports),
+		"providerHints":         stringMapToInterface(request.ProviderHints),
 	}
 }
 
 func requestFromMap(values map[string]interface{}) core.WorkloadRequest {
 	return core.WorkloadRequest{
-		Image:            stringValue(values["image"]),
-		Command:          stringSliceFromInterface(asSlice(values["command"])),
-		Args:             stringSliceFromInterface(asSlice(values["args"])),
-		Env:              stringMapFromInterface(asMap(values["env"])),
-		EnvRefs:          envRefsFromSlice(asSlice(values["envRefs"])),
-		EnvFrom:          envFromFromSlice(asSlice(values["envFrom"])),
-		GPUCount:         intValue(values["gpuCount"]),
-		GPUType:          stringValue(values["gpuType"]),
-		GPUMemory:        stringValue(values["gpuMemory"]),
-		MaxPrice:         stringValue(values["maxPrice"]),
-		MarketType:       stringValue(values["marketType"]),
-		Provider:         stringValue(values["provider"]),
-		RegionHint:       stringValue(values["regionHint"]),
-		RestartPolicy:    stringValue(values["restartPolicy"]),
-		ImagePullSecrets: stringSliceFromInterface(asSlice(values["imagePullSecrets"])),
-		Ports:            portsFromSlice(asSlice(values["ports"])),
-		ProviderHints:    stringMapFromInterface(asMap(values["providerHints"])),
+		Image:                 stringValue(values["image"]),
+		Command:               stringSliceFromInterface(asSlice(values["command"])),
+		Args:                  stringSliceFromInterface(asSlice(values["args"])),
+		Env:                   stringMapFromInterface(asMap(values["env"])),
+		EnvRefs:               envRefsFromSlice(asSlice(values["envRefs"])),
+		EnvFrom:               envFromFromSlice(asSlice(values["envFrom"])),
+		GPUCount:              intValue(values["gpuCount"]),
+		MemoryBytes:           int64Value(values["memoryBytes"]),
+		EphemeralStorageBytes: int64Value(values["ephemeralStorageBytes"]),
+		CPUMilli:              int64Value(values["cpuMilli"]),
+		GPUType:               stringValue(values["gpuType"]),
+		GPUMemory:             stringValue(values["gpuMemory"]),
+		MaxPrice:              stringValue(values["maxPrice"]),
+		MarketType:            stringValue(values["marketType"]),
+		Provider:              stringValue(values["provider"]),
+		RegionHint:            stringValue(values["regionHint"]),
+		RestartPolicy:         stringValue(values["restartPolicy"]),
+		ImagePullSecrets:      stringSliceFromInterface(asSlice(values["imagePullSecrets"])),
+		Ports:                 portsFromSlice(asSlice(values["ports"])),
+		ProviderHints:         stringMapFromInterface(asMap(values["providerHints"])),
 	}
 }
 
@@ -784,15 +790,19 @@ func stringValue(value interface{}) string {
 }
 
 func intValue(value interface{}) int {
+	return int(int64Value(value))
+}
+
+func int64Value(value interface{}) int64 {
 	switch typed := value.(type) {
 	case int:
-		return typed
+		return int64(typed)
 	case int32:
-		return int(typed)
+		return int64(typed)
 	case int64:
-		return int(typed)
+		return typed
 	case float64:
-		return int(typed)
+		return int64(typed)
 	default:
 		return 0
 	}

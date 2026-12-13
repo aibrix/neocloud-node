@@ -111,10 +111,11 @@ type Options struct {
 	// accounting can be developed without a real provider or cloud spend.
 	FakeHourlyCost float64
 
-	AdvertiseGPUCount    int
-	AdvertisePodCapacity int
-	AdvertiseCPU         string
-	AdvertiseMemory      string
+	AdvertiseGPUCount         int
+	AdvertisePodCapacity      int
+	AdvertiseCPU              string
+	AdvertiseMemory           string
+	AdvertiseEphemeralStorage string
 
 	OrphanSweeperInterval time.Duration
 	OrphanSweeperDryRun   bool
@@ -191,8 +192,9 @@ func parseOptions(args []string, getenv func(string) string, helpOutput io.Write
 		AdvertiseGPUCount: intEnv(getenv, "GPU_BURST_ADVERTISE_GPU_COUNT", 100),
 		AdvertisePodCapacity: intEnv(getenv,
 			"GPU_BURST_ADVERTISE_POD_CAPACITY", 1000),
-		AdvertiseCPU:    envOr(getenv, "GPU_BURST_ADVERTISE_CPU", "1000"),
-		AdvertiseMemory: envOr(getenv, "GPU_BURST_ADVERTISE_MEMORY", "1Ti"),
+		AdvertiseCPU:              envOr(getenv, "GPU_BURST_ADVERTISE_CPU", "1000"),
+		AdvertiseMemory:           envOr(getenv, "GPU_BURST_ADVERTISE_MEMORY", "1Ti"),
+		AdvertiseEphemeralStorage: envOr(getenv, "GPU_BURST_ADVERTISE_EPHEMERAL_STORAGE", "0"),
 
 		OrphanSweeperInterval: durationEnv(getenv, "GPU_BURST_ORPHAN_SWEEPER_INTERVAL", 0),
 		OrphanSweeperDryRun:   boolEnv(getenv, "GPU_BURST_ORPHAN_SWEEPER_DRY_RUN", true),
@@ -264,6 +266,7 @@ func parseOptions(args []string, getenv func(string) string, helpOutput io.Write
 	fs.IntVar(&options.AdvertisePodCapacity, "advertise-pod-capacity", options.AdvertisePodCapacity, "virtual node pod capacity advertised to the scheduler")
 	fs.StringVar(&options.AdvertiseCPU, "advertise-cpu", options.AdvertiseCPU, "virtual node CPU capacity advertised to the scheduler")
 	fs.StringVar(&options.AdvertiseMemory, "advertise-memory", options.AdvertiseMemory, "virtual node memory capacity advertised to the scheduler")
+	fs.StringVar(&options.AdvertiseEphemeralStorage, "advertise-ephemeral-storage", options.AdvertiseEphemeralStorage, "virtual node ephemeral storage scheduling quota; not provider inventory")
 	fs.DurationVar(&options.OrphanSweeperInterval, "orphan-sweeper-interval", options.OrphanSweeperInterval, "periodic orphan sweeper interval; 0 disables it")
 	fs.BoolVar(&options.OrphanSweeperDryRun, "orphan-sweeper-dry-run", options.OrphanSweeperDryRun, "report orphaned provider resources without deleting them")
 	fs.DurationVar(&options.TerminalCleanupDelay, "terminal-cleanup-delay", options.TerminalCleanupDelay, "delete remote resources after a terminal binding has aged this long; 0 disables cleanup")
@@ -1226,6 +1229,13 @@ func configureNodeSpec(config *nodeutil.NodeConfig, options Options) error {
 		corev1.ResourceMemory:                  memory,
 		corev1.ResourcePods:                    pods,
 		corev1.ResourceName(NvidiaGPUResource): gpu,
+	}
+	if options.AdvertiseEphemeralStorage != "" {
+		disk, err := kresource.ParseQuantity(options.AdvertiseEphemeralStorage)
+		if err != nil || disk.Sign() < 0 {
+			return fmt.Errorf("invalid advertised ephemeral storage %q", options.AdvertiseEphemeralStorage)
+		}
+		capacity[corev1.ResourceEphemeralStorage] = disk
 	}
 	config.NodeSpec.Status.Capacity = capacity.DeepCopy()
 	config.NodeSpec.Status.Allocatable = capacity.DeepCopy()
