@@ -3,9 +3,12 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1076,5 +1079,35 @@ func TestNewVKProviderConfigIncludesPrimaryAdapterForFallback(t *testing.T) {
 	}
 	if len(binding.Attempts) != 1 || binding.Attempts[0].Provider != ProviderRunPod || binding.Attempts[0].Class != core.ErrorClassCapacity {
 		t.Fatalf("Attempts = %#v, want 1 runpod Capacity attempt before fallback", binding.Attempts)
+	}
+}
+
+func TestParseOptionsHelpWritesUsageAndRedactsSecrets(t *testing.T) {
+	secrets := map[string]string{
+		"RUNPOD_API_KEY":                   "rpa-secret-runpod-123",
+		"LAMBDA_API_KEY":                   "lmd-secret-lambda-456",
+		"VAST_API_KEY":                     "vst-secret-vast-789",
+		"GPU_BURST_RUNNER_CALLBACK_SECRET": "cb-secret-hmac-000",
+	}
+	getenv := func(key string) string { return secrets[key] }
+
+	var buf bytes.Buffer
+	_, err := parseOptions([]string{"--help"}, getenv, &buf)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("parseOptions(--help) error = %v, want flag.ErrHelp", err)
+	}
+	usage := buf.String()
+	for _, flagName := range []string{"-provider", "-cluster-id", "-node-name"} {
+		if !strings.Contains(usage, flagName) {
+			t.Fatalf("usage output missing %q:\n%s", flagName, usage)
+		}
+	}
+	for envKey, secret := range secrets {
+		if strings.Contains(usage, secret) {
+			t.Fatalf("usage output leaked %s secret value", envKey)
+		}
+	}
+	if !strings.Contains(usage, "<redacted>") {
+		t.Fatalf("usage output missing <redacted> marker for populated secrets:\n%s", usage)
 	}
 }

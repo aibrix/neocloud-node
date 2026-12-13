@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -129,6 +130,10 @@ type Options struct {
 }
 
 func ParseOptions(args []string, getenv func(string) string) (Options, error) {
+	return parseOptions(args, getenv, io.Discard)
+}
+
+func parseOptions(args []string, getenv func(string) string, helpOutput io.Writer) (Options, error) {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
@@ -270,6 +275,11 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	fs.DurationVar(&options.PlacementSignalCooldown, "placement-signal-cooldown", options.PlacementSignalCooldown, "cooldown for recent provider attempts used by placement")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) && helpOutput != nil {
+			redactSensitiveFlagDefaults(fs)
+			fs.SetOutput(helpOutput)
+			fs.Usage()
+		}
 		return Options{}, err
 	}
 	for _, provider := range []string{ProviderRunPod, ProviderLambda, ProviderVast} {
@@ -286,9 +296,26 @@ func ParseOptions(args []string, getenv func(string) string) (Options, error) {
 	return options, nil
 }
 
+func redactSensitiveFlagDefaults(fs *flag.FlagSet) {
+	sensitive := map[string]struct{}{
+		"runpod-api-key":         {},
+		"lambda-api-key":         {},
+		"vast-api-key":           {},
+		"runner-callback-secret": {},
+	}
+	fs.VisitAll(func(f *flag.Flag) {
+		if _, ok := sensitive[f.Name]; ok && f.DefValue != "" {
+			f.DefValue = "<redacted>"
+		}
+	})
+}
+
 func Run(ctx context.Context, args []string, getenv func(string) string) error {
-	options, err := ParseOptions(args, getenv)
+	options, err := parseOptions(args, getenv, os.Stderr)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 
