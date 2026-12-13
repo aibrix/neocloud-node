@@ -4,7 +4,6 @@ Requires Helm 3+ and permissions to create cluster-scoped RBAC and CRDs.
 Install from a checkout of this repository (the chart is not yet published to a Helm repository):
 
 ```bash
-export KUBECONFIG=/tmp/k8s-aibrix-neocloud-kubeconfig.yaml
 helm upgrade --install neocloud ./charts/neocloud-node \
   --namespace aibrix-system --create-namespace --wait --timeout 3m
 kubectl get node neocloud-node
