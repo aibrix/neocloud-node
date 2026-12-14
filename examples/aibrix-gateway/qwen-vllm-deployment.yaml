@@ -1,0 +1,142 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen25-15b
+  namespace: default
+  labels:
+    model.aibrix.ai/name: qwen25-15b
+    model.aibrix.ai/port: "8000"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      model.aibrix.ai/name: qwen25-15b
+      model.aibrix.ai/port: "8000"
+  template:
+    metadata:
+      labels:
+        model.aibrix.ai/name: qwen25-15b
+        model.aibrix.ai/port: "8000"
+      annotations:
+        cloud.aibrix.ai/provider: runpod
+        cloud.aibrix.ai/runpod-cloud-type: SECURE
+        cloud.aibrix.ai/gpu-type: NVIDIA RTX A5000
+        cloud.aibrix.ai/max-price: "0.60"
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: neocloud-node
+      tolerations:
+        - key: cloud.aibrix.ai/provider
+          operator: Equal
+          value: runpod
+          effect: NoSchedule
+      containers:
+        - name: vllm-openai
+          image: vllm/vllm-openai:v0.32.0
+          command:
+            - python3
+            - -m
+            - vllm.entrypoints.openai.api_server
+          args:
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8000"
+            - --model
+            - Qwen/Qwen2.5-1.5B-Instruct
+            - --served-model-name
+            - qwen25-15b
+            - --dtype
+            - half
+            - --enforce-eager
+            - --max-model-len
+            - "2048"
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+            limits:
+              nvidia.com/gpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+              scheme: HTTP
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen25-15b
+  namespace: default
+  labels:
+    model.aibrix.ai/name: qwen25-15b
+    model.aibrix.ai/port: "8000"
+  annotations:
+    cloud.aibrix.ai/pod-selector: model.aibrix.ai/name=qwen25-15b
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-aibrix-system-httproute
+  namespace: default
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: aibrix-system
+  to:
+    - group: ""
+      kind: Service
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: qwen25-15b-router
+  namespace: aibrix-system
+  labels:
+    model.aibrix.ai/name: qwen25-15b
+spec:
+  parentRefs:
+    - name: aibrix-eg
+      namespace: aibrix-system
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/chat/completions
+          headers:
+            - type: Exact
+              name: model
+              value: qwen25-15b
+        - path:
+            type: PathPrefix
+            value: /v1/completions
+          headers:
+            - type: Exact
+              name: model
+              value: qwen25-15b
+        - path:
+            type: PathPrefix
+            value: /v1/models
+          headers:
+            - type: Exact
+              name: model
+              value: qwen25-15b
+      backendRefs:
+        - name: qwen25-15b
+          namespace: default
+          port: 8000

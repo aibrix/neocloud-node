@@ -158,6 +158,7 @@ and rollout behavior.
 | Provider configuration and credentials | [Provider guide](docs/providers.md) |
 | Supported Pod fields and their semantics | [Pod compatibility matrix](docs/compatibility-matrix.md) |
 | Serving vLLM and SGLang | [Inference examples](examples/inference/README.md) |
+| AIBrix Envoy Gateway integration | [AIBrix Gateway example](examples/aibrix-gateway/README.md) |
 | Provider adapters | [RunPod](docs/runpod-adapter.md), [Lambda Cloud](docs/lambda-adapter.md), [VM runner](docs/vm-runner.md) |
 
 ## Contributing
