@@ -25,14 +25,26 @@ type Config struct {
 	BaseURL         string
 	APIKey          string
 	HTTPClient      *http.Client
+	// SSHUser is the login for direct SSH connections to a pod's published
+	// 22/tcp mapping. The proxy endpoint carries its own routing username.
+	// Defaults to root.
+	SSHUser string
+	// SSHPrivateKeyFile enables SSH exec and startSsh pod creation when set.
+	SSHPrivateKeyFile string
+	// SSHKnownHostsFile pins SSH host keys when set; otherwise any host key is
+	// accepted, because pod IPs and in-container host keys are short-lived.
+	SSHKnownHostsFile string
 }
 
 type Client struct {
-	logSnapshotIdle time.Duration
-	logSnapshotMax  time.Duration
-	baseURL         string
-	apiKey          string
-	httpClient      *http.Client
+	logSnapshotIdle   time.Duration
+	logSnapshotMax    time.Duration
+	baseURL           string
+	apiKey            string
+	httpClient        *http.Client
+	sshUser           string
+	sshPrivateKeyFile string
+	sshKnownHostsFile string
 }
 
 func NewClient(config Config) *Client {
@@ -46,12 +58,20 @@ func NewClient(config Config) *Client {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 
+	sshUser := strings.TrimSpace(config.SSHUser)
+	if sshUser == "" {
+		sshUser = "root"
+	}
+
 	return &Client{
-		logSnapshotIdle: config.LogSnapshotIdle,
-		logSnapshotMax:  config.LogSnapshotMax,
-		baseURL:         baseURL,
-		apiKey:          config.APIKey,
-		httpClient:      httpClient,
+		logSnapshotIdle:   config.LogSnapshotIdle,
+		logSnapshotMax:    config.LogSnapshotMax,
+		baseURL:           baseURL,
+		apiKey:            config.APIKey,
+		httpClient:        httpClient,
+		sshUser:           sshUser,
+		sshPrivateKeyFile: config.SSHPrivateKeyFile,
+		sshKnownHostsFile: config.SSHKnownHostsFile,
 	}
 }
 
@@ -61,6 +81,8 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 	if err != nil {
 		return core.RemoteResource{}, err
 	}
+	// SSH keys registered on the account reach only pods created with startSsh.
+	payload.StartSSH = c.sshPrivateKeyFile != ""
 	if payload.Registry == "" && request.RegistryAuth != nil {
 		regID, err := c.ensureRegistryAuth(ctx, idempotencyKey, *request.RegistryAuth)
 		if err != nil {
@@ -101,17 +123,27 @@ func (c *Client) Create(ctx context.Context, idempotencyKey string, request core
 }
 
 func (c *Client) Get(ctx context.Context, remoteID string) (core.RemoteResource, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/pods/"+remoteID, nil)
+	pod, err := c.getPodResponse(ctx, remoteID)
 	if err != nil {
 		return core.RemoteResource{}, err
+	}
+	return remoteFromPod(pod, "", core.WorkloadRequest{}), nil
+}
+
+// getPodResponse fetches one pod with all fields, including the ssh block that
+// list responses omit.
+func (c *Client) getPodResponse(ctx context.Context, remoteID string) (podResponse, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/pods/"+remoteID, nil)
+	if err != nil {
+		return podResponse{}, err
 	}
 	c.setHeaders(httpReq)
 
 	var pod podResponse
 	if err := c.doJSON(httpReq, http.StatusOK, &pod); err != nil {
-		return core.RemoteResource{}, err
+		return podResponse{}, err
 	}
-	return remoteFromPod(pod, "", core.WorkloadRequest{}), nil
+	return pod, nil
 }
 
 // Stop stops a pod, which releases its GPU and keeps its disk.
@@ -306,6 +338,25 @@ type podResponse struct {
 			IP      string `json:"ip"`
 		} `json:"ports"`
 	} `json:"runtime"`
+	// SSH is populated only when fetching a single pod by ID. Both variants
+	// authenticate with the account's registered SSH public keys and exist only
+	// on pods created with startSsh.
+	SSH *podSSH `json:"ssh"`
+}
+
+// podSSH mirrors the pod's ssh block. Proxy reaches the pod through RunPod's
+// SSH proxy without an exposed port or public IP; Direct connects to the pod's
+// sshd over its published 22/tcp mapping.
+type podSSH struct {
+	Proxy  *podSSHEndpoint `json:"proxy"`
+	Direct *podSSHEndpoint `json:"direct"`
+}
+
+type podSSHEndpoint struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Command  string `json:"command"`
 }
 
 type PodFilter struct {

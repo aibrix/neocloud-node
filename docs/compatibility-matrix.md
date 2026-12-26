@@ -263,4 +263,7 @@ kubelet HTTPS endpoint. Lambda requires authenticated runner delivery from a new
 VM; Vast.ai returns bounded log snapshots (without follow or per-line
 timestamps). See [container logs](container-logs.md) for setup, bounded
 retention, snapshot limitations, supported parameters and control-plane TLS
-requirements. Exec, attach and port-forward remain unsupported.
+requirements. On RunPod, `kubectl exec` runs one-shot commands through the
+provider exec API and interactive sessions over SSH; see
+[container exec](runpod-adapter.md#container-exec). Attach and port-forward
+remain unsupported.

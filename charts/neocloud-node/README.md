@@ -182,6 +182,20 @@ The chart creates an internal status Service on port 9091; supply a VM-reachable
 TLS proxy for that route. See the [container log guide](../../docs/container-logs.md)
 for credentials, host verification and Docker retention details.
 
+## Container exec
+
+RunPod supports `kubectl exec` with the kubelet API enabled: one-shot commands
+(no TTY, no stdin) run through the RunPod exec API without any extra setup;
+interactive sessions (`kubectl exec -it`) go over SSH. Set `runpodSSH.secretName`
+to an existing Secret containing `ssh-privatekey`, and register the matching
+public key on the RunPod account — manually in the RunPod console, or once at
+controller startup with `runpodSSH.registerKey=true`. The account key reaches
+only pods created afterwards, because pods receive it through the create-time
+`startSsh` flag. `runpodSSH.knownHostsKey` is optional; pod host keys are
+per-pod, so any host key is accepted by default. See the
+[RunPod adapter guide](../../docs/runpod-adapter.md#container-exec) for the
+endpoint selection and exec API limits.
+
 ## Terminal remote cleanup
 
 Set `env.GPU_BURST_TERMINAL_CLEANUP_DELAY` to a duration such as `10m` to

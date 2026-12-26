@@ -125,6 +125,46 @@ connections.
 quoted rate, not accumulated billing or proof that a stopped Pod is billing
 compute. Disk charges are separate.
 
+## Container exec
+
+`kubectl exec` runs commands in the remote container two ways, selected by the
+session shape:
+
+- **One-shot commands** (no TTY, no stdin) use `POST /v2/pods/{id}/exec`. It
+  needs no SSH setup and works with any image, but the command is capped at 25
+  seconds, stdout/stderr are buffered (1 MiB each) rather than streamed, and
+  stdin is unsupported. A non-zero exit code becomes kubectl's exit code. While
+  the container is starting (409) or the machine predates exec support (503),
+  the call is retried once after `Retry-After`.
+- **Interactive sessions and stdin** (`kubectl exec -it`, or `-i`) go over SSH
+  through the pod's `ssh` block: the `direct` endpoint (the pod's published
+  `22/tcp` mapping; present only when the pod spec declares container port 22)
+  is preferred, otherwise the `proxy` endpoint (`ssh.runpod.io`, which needs no
+  exposed port but carries only an interactive shell). PTY resize is relayed.
+  SCP/SFTP through the proxy is not available.
+
+SSH prerequisites:
+
+- The controller needs `--runpod-ssh-private-key-file`
+  (`GPU_BURST_RUNPOD_SSH_PRIVATE_KEY_FILE`) holding a private key whose public
+  half is registered on the RunPod account
+  ([console](https://console.runpod.io/user/credentials), or
+  `PUT /v2/account/ssh-keys`). With `--runpod-ssh-register-key` the controller
+  registers the public key at startup by merging it into the account's key
+  set; it never removes other keys.
+- Account keys reach only pods **created afterwards** with `startSsh`. The
+  adapter sets `startSsh` on every pod it creates while the private key is
+  configured; pods created before that have no SSH access, and exec asks for
+  the pod to be recreated. RunPod official images start sshd from the
+  provisioned key; custom images must run an SSH daemon honoring `PUBLIC_KEY`.
+- Pod IPs are reused and in-container host keys are generated per pod, so host
+  keys are accepted by default.
+  `--runpod-ssh-known-hosts-file` pins them (useful for the fixed proxy host
+  `ssh.runpod.io`).
+
+`kubectl attach` and `kubectl port-forward` remain unsupported on all
+providers.
+
 ## Catalog Semantics
 
 The adapter implements `resource.ProviderOfferSource` using

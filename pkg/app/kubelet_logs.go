@@ -41,6 +41,12 @@ func validateLogOptions(o Options) error {
 	if (o.LambdaSSHPrivateKeyFile == "") != (o.LambdaSSHKnownHostsFile == "") {
 		return errors.New("Lambda logs require both SSH private-key and known-hosts files")
 	}
+	if o.RunPodSSHKnownHostsFile != "" && o.RunPodSSHPrivateKeyFile == "" {
+		return errors.New("RunPod exec requires --runpod-ssh-private-key-file when --runpod-ssh-known-hosts-file is set")
+	}
+	if o.RunPodSSHRegisterKey && o.RunPodSSHPrivateKeyFile == "" {
+		return errors.New("--runpod-ssh-register-key requires --runpod-ssh-private-key-file")
+	}
 	return nil
 }
 
@@ -137,6 +143,19 @@ func providerLogReaders(primary string, adapter core.ProviderAdapter, others map
 	for name, a := range others {
 		if reader, ok := a.(core.ProviderLogReader); ok {
 			out[name] = reader
+		}
+	}
+	return out
+}
+
+func providerExecutors(primary string, adapter core.ProviderAdapter, others map[string]core.ProviderAdapter) map[string]core.ProviderExecutor {
+	out := map[string]core.ProviderExecutor{}
+	if executor, ok := adapter.(core.ProviderExecutor); ok {
+		out[primary] = executor
+	}
+	for name, a := range others {
+		if executor, ok := a.(core.ProviderExecutor); ok {
+			out[name] = executor
 		}
 	}
 	return out

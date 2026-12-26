@@ -87,6 +87,12 @@ type Options struct {
 
 	RunPodAPIKey  string
 	RunPodBaseURL string
+	// RunPodSSH* configure SSH exec into RunPod pods. The private key's public
+	// half must be registered on the RunPod account (see --runpod-ssh-register-key).
+	RunPodSSHUser           string
+	RunPodSSHPrivateKeyFile string
+	RunPodSSHKnownHostsFile string
+	RunPodSSHRegisterKey    bool
 
 	LambdaAPIKey        string
 	LambdaBaseURL       string
@@ -169,8 +175,12 @@ func parseOptions(args []string, getenv func(string) string, helpOutput io.Write
 		RunnerBootstrapTimeout: durationEnv(getenv,
 			"GPU_BURST_RUNNER_BOOTSTRAP_TIMEOUT", 0),
 
-		RunPodAPIKey:  envOr(getenv, "RUNPOD_API_KEY", ""),
-		RunPodBaseURL: envOr(getenv, "GPU_BURST_RUNPOD_BASE_URL", ""),
+		RunPodAPIKey:            envOr(getenv, "RUNPOD_API_KEY", ""),
+		RunPodBaseURL:           envOr(getenv, "GPU_BURST_RUNPOD_BASE_URL", ""),
+		RunPodSSHUser:           envOr(getenv, "GPU_BURST_RUNPOD_SSH_USER", "root"),
+		RunPodSSHPrivateKeyFile: envOr(getenv, "GPU_BURST_RUNPOD_SSH_PRIVATE_KEY_FILE", ""),
+		RunPodSSHKnownHostsFile: envOr(getenv, "GPU_BURST_RUNPOD_SSH_KNOWN_HOSTS_FILE", ""),
+		RunPodSSHRegisterKey:    boolEnv(getenv, "GPU_BURST_RUNPOD_SSH_REGISTER_KEY", false),
 
 		LambdaAPIKey:        envOr(getenv, "LAMBDA_API_KEY", ""),
 		LambdaBaseURL:       envOr(getenv, "GPU_BURST_LAMBDA_BASE_URL", ""),
@@ -245,6 +255,10 @@ func parseOptions(args []string, getenv func(string) string, helpOutput io.Write
 	fs.DurationVar(&options.RunnerBootstrapTimeout, "runner-bootstrap-timeout", options.RunnerBootstrapTimeout, "fail a running binding if no VM runner callback arrives within this duration after startup; 0 disables timeout")
 	fs.StringVar(&options.RunPodAPIKey, "runpod-api-key", options.RunPodAPIKey, "RunPod API key")
 	fs.StringVar(&options.RunPodBaseURL, "runpod-base-url", options.RunPodBaseURL, "RunPod REST API base URL")
+	fs.StringVar(&options.RunPodSSHUser, "runpod-ssh-user", options.RunPodSSHUser, "SSH user for direct RunPod pod exec connections")
+	fs.StringVar(&options.RunPodSSHPrivateKeyFile, "runpod-ssh-private-key-file", options.RunPodSSHPrivateKeyFile, "SSH private-key file for interactive RunPod exec; its public key must be registered on the RunPod account")
+	fs.StringVar(&options.RunPodSSHKnownHostsFile, "runpod-ssh-known-hosts-file", options.RunPodSSHKnownHostsFile, "trusted SSH known_hosts file for RunPod exec; empty accepts any host key")
+	fs.BoolVar(&options.RunPodSSHRegisterKey, "runpod-ssh-register-key", options.RunPodSSHRegisterKey, "register the RunPod SSH public key on the account at startup; affects only pods created afterwards")
 	fs.StringVar(&options.LambdaAPIKey, "lambda-api-key", options.LambdaAPIKey, "Lambda Cloud API key")
 	fs.StringVar(&options.LambdaBaseURL, "lambda-base-url", options.LambdaBaseURL, "Lambda Cloud API base URL")
 	fs.StringVar(&options.LambdaCallbackURL, "lambda-callback-url", options.LambdaCallbackURL, "runner callback URL for Lambda Cloud cloud-init")
@@ -364,6 +378,7 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		fallbackAdapters[name] = fallback
 	}
 	adapters := configuredProviderAdapters(options.Provider, adapter, fallbackAdapters)
+	registerRunPodSSHKey(ctx, options, adapters)
 	placementSetup, err := newPlacementPlannerSetup(options, fallbackOrder, adapters)
 	if err != nil {
 		return nil, err
@@ -384,6 +399,9 @@ func NewNode(ctx context.Context, options Options, kubeClient kubernetes.Interfa
 		func(config *nodeutil.NodeConfig) error {
 			config.HTTPListenAddr = options.ListenAddr
 			config.SkipDownwardAPIResolution = true
+			// kubelet's default streaming idle timeout is 4h; Virtual Kubelet's
+			// 30s would drop idle interactive exec sessions.
+			config.StreamIdleTimeout = 4 * time.Hour
 			return configureNodeSpec(config, options)
 		},
 	}
@@ -587,6 +605,7 @@ func newVKProviderConfig(
 	adapters := configuredProviderAdapters(options.Provider, primaryAdapter, fallbackAdapters)
 	providerConfig := vk.Config{
 		LogReaders:             providerLogReaders(options.Provider, primaryAdapter, fallbackAdapters),
+		Executors:              providerExecutors(options.Provider, primaryAdapter, fallbackAdapters),
 		Store:                  store,
 		Adapter:                primaryAdapter,
 		FallbackAdapters:       adapters,
@@ -827,10 +846,13 @@ func providerAdapterFor(options Options, provider string) (core.ProviderAdapter,
 		return core.NewFakeProvider(ProviderFake).WithHourlyCost(options.FakeHourlyCost), nil
 	case ProviderRunPod:
 		return runpod.NewClient(runpod.Config{
-			LogSnapshotIdle: options.LogSnapshotIdle,
-			LogSnapshotMax:  options.LogSnapshotMax,
-			APIKey:          options.RunPodAPIKey,
-			BaseURL:         options.RunPodBaseURL,
+			LogSnapshotIdle:   options.LogSnapshotIdle,
+			LogSnapshotMax:    options.LogSnapshotMax,
+			APIKey:            options.RunPodAPIKey,
+			BaseURL:           options.RunPodBaseURL,
+			SSHUser:           options.RunPodSSHUser,
+			SSHPrivateKeyFile: options.RunPodSSHPrivateKeyFile,
+			SSHKnownHostsFile: options.RunPodSSHKnownHostsFile,
 		}), nil
 	case ProviderLambda:
 		return lambdacloud.NewClient(lambdacloud.Config{
