@@ -38,7 +38,6 @@ kubectl -n aibrix-system create secret generic neocloud-runpod \
 
 helm install neocloud ./charts/neocloud-node \
   --namespace aibrix-system --wait --timeout 3m \
-  --set-string image.tag=1b59e5db2e21cfa9bcf7357dbf3ab4f4900b0e8a \
   --set provider=runpod \
   --set credentials.runpod.secretName=neocloud-runpod \
   --set-string env.GPU_BURST_ADVERTISE_GPU_COUNT=1
@@ -86,9 +85,9 @@ controller. Keep the Helm release for subsequent workloads.
 Set `--orphan-sweeper-interval` to enable periodic cleanup checks across the
 primary and fallback providers. The sweeper reports results per provider and
 runs in dry-run mode by default. Before setting `--orphan-sweeper-dry-run=false`,
-use provider credentials scoped to the resources managed by this cluster's
-binding store. Resources from another cluster sharing the same provider account
-can otherwise appear orphaned.
+set a cluster-unique `--cluster-id` (`GPU_BURST_CLUSTER_ID`) so the sweeper only
+deletes remote resources created by this cluster and leaves resources from other
+clusters sharing the same provider account untouched.
 
 ## Provider Compatibility
 
@@ -101,40 +100,41 @@ can otherwise appear orphaned.
 | **Lifecycle** | | | |
 | Create and delete from Kubernetes | ✅ | ✅ | ✅ |
 | Pod status | ✅ | ✅ | ✅ |
-| Exit code (`Succeeded` or `Failed`) | ❌ ¹ | ❌ ¹ | ✅ |
+| Exit code (`Succeeded` or `Failed`) | ✅ | ⚠️ ¹ | ✅ |
 | Deployments and Jobs | ✅ | ✅ | ✅ |
 | No duplicate instance after a restart | ✅ | ✅ | ✅ |
 | Orphan sweeper | ✅ | ✅ | ✅ |
 | **Debugging** | | | |
-| `kubectl logs` | ⚠️ [opt-in](docs/container-logs.md) | ❌ | ⚠️ [runner](docs/container-logs.md#lambda) |
+| `kubectl logs` | ⚠️ [opt-in](docs/container-logs.md) | ⚠️ [opt-in](docs/container-logs.md) | ⚠️ [SSH](docs/container-logs.md#lambda) |
 | `kubectl exec` and `attach` | ❌ | ❌ | ❌ |
 | `kubectl port-forward` | ❌ | ❌ | ❌ |
 | **Networking** | | | |
-| Public endpoints for container ports | ✅ | ❌ | ⚠️ [declared TCP](docs/lambda-adapter.md#container-ports) |
-| Readiness probe (`httpGet`, `tcpSocket`) | ✅ | ❌ ² | ⚠️ [declared TCP](docs/lambda-adapter.md#container-ports) |
-| Kubernetes Service ³ | ❌ | ❌ | ❌ |
+| Public endpoints for container ports | ✅ | ✅ | ⚠️ [declared TCP](docs/lambda-adapter.md#container-ports) |
+| Readiness probe (`httpGet`, `tcpSocket`) | ✅ | ✅ | ⚠️ [declared TCP](docs/lambda-adapter.md#container-ports) |
+| Kubernetes Service ² | ✅ | ✅ | ✅ |
 | **Images and storage** | | | |
-| Private image registry | ⚠️ ⁴ | ❌ | ❌ |
-| Persistent storage | ⚠️ ⁵ | ❌ | ⚠️ ⁵ |
+| Private image registry | ✅ ³ | ❌ | ❌ |
+| Persistent storage | ⚠️ ⁴ | ❌ | ⚠️ ⁴ |
 | **Cost and placement** | | | |
-| Spot or interruptible instances | ✅ | ✅ | ❌ |
+| Spot or interruptible instances | ❌ ⁵ | ✅ | ❌ |
 | Price ceiling (`cloud.aibrix.ai/max-price`) | ⚠️ ⁶ | ✅ | ⚠️ ⁶ |
 | Fallback to another provider | ✅ | ✅ | ✅ |
 
-1. The provider does not report the container exit code, so every exit is
-   reported as `Failed`. A Job retries even a run that exited with code 0.
-2. The controller runs the probe against the public endpoint, which this
-   provider does not publish yet. A Pod with a readiness probe never becomes
-   `Ready`.
-3. Providers publish a container port on a different public port. Clients read
-   the `cloud.aibrix.ai/endpoints` Pod annotation instead.
-4. Reference an existing RunPod registry auth with the
-   `cloud.aibrix.ai/runpod-registry-auth-id` annotation. Kubernetes
-   `imagePullSecrets` are not converted.
-5. Attach an existing RunPod network volume or Lambda file system with the
+1. Reported for `restartPolicy: Never` containers with an explicit `command`
+   when `GPU_BURST_VAST_CALLBACK_URL` and runner callback signing are enabled.
+2. Use a selector-less Kubernetes `Service` with the
+   `cloud.aibrix.ai/pod-selector` annotation; the controller manages per-Pod
+   `EndpointSlice`s pointing to each provider's remapped public IP and TCP port.
+3. Kubernetes `imagePullSecrets` are mapped to RunPod container registry auth
+   automatically, or reference an existing auth ID with
+   `cloud.aibrix.ai/runpod-registry-auth-id`.
+4. Attach an existing RunPod network volume or Lambda file system with the
    `cloud.aibrix.ai/runpod-network-volume-id` or
    `cloud.aibrix.ai/lambda-file-system-ids` annotation. Kubernetes volumes are
    rejected.
+5. RunPod REST v2 does not support spot Pods and returns `UnsupportedSpecError`;
+   use `cloud.aibrix.ai/market-type: spot-preferred` with a Vast.ai fallback or
+   on-demand fallback instead.
 6. Enforced only when placement offers are configured.
 
 On every provider, a Pod must have exactly one container with a GPU request,

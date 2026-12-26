@@ -3,6 +3,8 @@ kind: Pod
 metadata:
   name: qwen-sglang
   namespace: default
+  labels:
+    app: qwen-sglang
   annotations:
     cloud.aibrix.ai/provider: runpod
     cloud.aibrix.ai/gpu-type: NVIDIA A40
@@ -60,3 +62,17 @@ spec:
       resources:
         limits:
           nvidia.com/gpu: '1'
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen-sglang
+  namespace: default
+  annotations:
+    cloud.aibrix.ai/pod-selector: app=qwen-sglang
+spec:
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP

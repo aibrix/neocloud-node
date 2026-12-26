@@ -22,7 +22,7 @@ runnerCallback:
   # Existing Secret holding the runner callback signing root, never a Helm value.
   secretName: ''
   secretKey: sharedSecret
-  # URLs reachable from the remote Lambda VM; terminate TLS in your own ingress.
+  # URL reachable from remote Lambda VMs and Vast.ai containers; terminate TLS in your own ingress.
   url: ''
 # References only; Secret contents are read by the controller without a restart.
 credentialPolling:
@@ -40,11 +40,14 @@ credentials:
     key: apiKey
 env:
   GPU_BURST_ALLOW_MISSING_CREDENTIALS: "true"
+  GPU_BURST_CLUSTER_ID: ''
   GPU_BURST_FALLBACK_PROVIDERS: ''
   GPU_BURST_ADVERTISE_GPU_COUNT: '100'
   GPU_BURST_ADVERTISE_POD_CAPACITY: '1000'
+  GPU_BURST_CREATE_RETRY_WINDOW: 30m
   GPU_BURST_STATUS_SYNC_INTERVAL: 15s
   GPU_BURST_TERMINAL_CLEANUP_DELAY: '0'
+  GPU_BURST_RUNNER_BOOTSTRAP_TIMEOUT: 15m
   GPU_BURST_PLACEMENT_OFFERS: ''
   GPU_BURST_PLACEMENT_OFFER_TTL: 24h
   GPU_BURST_PLACEMENT_REFRESH_INTERVAL: '0'
