@@ -107,7 +107,8 @@ can otherwise appear orphaned.
 | Orphan sweeper | ✅ | ✅ | ✅ |
 | **Debugging** | | | |
 | `kubectl logs` | ⚠️ [opt-in](docs/container-logs.md) | ❌ | ⚠️ [runner](docs/container-logs.md#lambda) |
-| `kubectl exec` and `attach` | ❌ | ❌ | ❌ |
+| `kubectl exec` | ⚠️ [opt-in](docs/runpod-adapter.md#container-exec) | ❌ | ❌ |
+| `kubectl attach` | ❌ | ❌ | ❌ |
 | `kubectl port-forward` | ❌ | ❌ | ❌ |
 | **Networking** | | | |
 | Public endpoints for container ports | ✅ | ❌ | ⚠️ [declared TCP](docs/lambda-adapter.md#container-ports) |

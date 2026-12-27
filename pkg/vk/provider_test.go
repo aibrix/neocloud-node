@@ -304,11 +304,10 @@ func TestGetPodsReturnsDeepCopies(t *testing.T) {
 	}
 }
 
-func TestUnsupportedStreamingMethodsReturnInvalidInput(t *testing.T) {
+func TestUnsupportedAttachAndPortForwardReturnInvalidInput(t *testing.T) {
 	ctx := context.Background()
 	provider := newTestProvider(t, core.NewFakeProvider("runpod"))
 
-	assertInvalidInput(t, "RunInContainer", provider.RunInContainer(ctx, "default", "pod", "main", []string{"nvidia-smi"}, nil))
 	assertInvalidInput(t, "AttachToContainer", provider.AttachToContainer(ctx, "default", "pod", "main", nil))
 	assertInvalidInput(t, "PortForward", provider.PortForward(ctx, "default", "pod", 8000, nopReadWriteCloser{}))
 }

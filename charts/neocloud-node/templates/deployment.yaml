@@ -82,6 +82,20 @@ spec:
             - name: GPU_BURST_LAMBDA_SSH_KNOWN_HOSTS_FILE
               value: /etc/neocloud-lambda-ssh/known_hosts
             {{- end }}
+            {{- if .Values.runpodSSH.secretName }}
+            - name: GPU_BURST_RUNPOD_SSH_USER
+              value: {{ .Values.runpodSSH.user | quote }}
+            - name: GPU_BURST_RUNPOD_SSH_PRIVATE_KEY_FILE
+              value: /etc/neocloud-runpod-ssh/ssh-privatekey
+            {{- if .Values.runpodSSH.knownHostsKey }}
+            - name: GPU_BURST_RUNPOD_SSH_KNOWN_HOSTS_FILE
+              value: /etc/neocloud-runpod-ssh/known_hosts
+            {{- end }}
+            {{- if .Values.runpodSSH.registerKey }}
+            - name: GPU_BURST_RUNPOD_SSH_REGISTER_KEY
+              value: 'true'
+            {{- end }}
+            {{- end }}
             {{- if .Values.runnerCallback.enabled }}
             - name: GPU_BURST_RUNNER_CALLBACK_ADDR
               value: ':9091'
@@ -116,11 +130,16 @@ spec:
               containerPort: 9091
             {{- end }}
           {{- end }}
-          {{- if or .Values.lambdaSSH.secretName (and .Values.kubeletAPI.enabled .Values.kubeletAPI.tlsSecretName) }}
+          {{- if or .Values.lambdaSSH.secretName .Values.runpodSSH.secretName (and .Values.kubeletAPI.enabled .Values.kubeletAPI.tlsSecretName) }}
           volumeMounts:
             {{- if .Values.lambdaSSH.secretName }}
             - name: lambda-ssh
               mountPath: /etc/neocloud-lambda-ssh
+              readOnly: true
+            {{- end }}
+            {{- if .Values.runpodSSH.secretName }}
+            - name: runpod-ssh
+              mountPath: /etc/neocloud-runpod-ssh
               readOnly: true
             {{- end }}
             {{- if and .Values.kubeletAPI.enabled .Values.kubeletAPI.tlsSecretName }}
@@ -140,7 +159,7 @@ spec:
             runAsNonRoot: true
             runAsUser: 65532
           terminationMessagePolicy: FallbackToLogsOnError
-      {{- if or .Values.lambdaSSH.secretName (and .Values.kubeletAPI.enabled .Values.kubeletAPI.tlsSecretName) }}
+      {{- if or .Values.lambdaSSH.secretName .Values.runpodSSH.secretName (and .Values.kubeletAPI.enabled .Values.kubeletAPI.tlsSecretName) }}
       volumes:
         {{- if .Values.lambdaSSH.secretName }}
         - name: lambda-ssh
@@ -152,6 +171,19 @@ spec:
                 path: ssh-privatekey
               - key: {{ .Values.lambdaSSH.knownHostsKey | quote }}
                 path: known_hosts
+        {{- end }}
+        {{- if .Values.runpodSSH.secretName }}
+        - name: runpod-ssh
+          secret:
+            secretName: {{ .Values.runpodSSH.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.runpodSSH.privateKeyKey | quote }}
+                path: ssh-privatekey
+              {{- if .Values.runpodSSH.knownHostsKey }}
+              - key: {{ .Values.runpodSSH.knownHostsKey | quote }}
+                path: known_hosts
+              {{- end }}
         {{- end }}
         {{- if and .Values.kubeletAPI.enabled .Values.kubeletAPI.tlsSecretName }}
         - name: kubelet-tls

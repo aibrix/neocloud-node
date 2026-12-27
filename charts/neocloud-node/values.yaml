@@ -17,6 +17,18 @@ lambdaSSH:
   privateKeyKey: ssh-privatekey
   knownHostsKey: known_hosts
   user: ubuntu
+runpodSSH:
+  # Existing Secret containing the private key for interactive kubectl exec.
+  # Its public half must be registered on the RunPod account.
+  secretName: ''
+  privateKeyKey: ssh-privatekey
+  # Optional verified host keys; RunPod pod host keys are per-pod by default,
+  # so empty accepts any host key.
+  knownHostsKey: ''
+  user: root
+  # Merge the public key into the RunPod account key set at startup; other
+  # account keys are kept. Affects only pods created afterwards.
+  registerKey: false
 runnerCallback:
   enabled: false
   # Existing Secret holding the runner callback signing root, never a Helm value.

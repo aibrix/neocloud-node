@@ -30,6 +30,9 @@ type createPodRequest struct {
 	Registry      string            `json:"registry,omitempty"`
 	Mounts        *podMounts        `json:"mounts,omitempty"`
 	Restarts      *podRestarts      `json:"restarts,omitempty"`
+	// StartSSH provisions the account's registered SSH public keys into the
+	// pod. Create-time only; it is never returned by GET.
+	StartSSH bool `json:"startSsh,omitempty"`
 }
 
 type podRestarts struct {

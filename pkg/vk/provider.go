@@ -43,6 +43,7 @@ type EventRecorder interface {
 
 type Config struct {
 	LogReaders       map[string]core.ProviderLogReader
+	Executors        map[string]core.ProviderExecutor
 	Store            core.BindingStore
 	Adapter          core.ProviderAdapter
 	FallbackAdapters map[string]core.ProviderAdapter
@@ -75,6 +76,7 @@ type Config struct {
 
 type Provider struct {
 	logReaders          map[string]core.ProviderLogReader
+	executors           map[string]core.ProviderExecutor
 	transformer         PodTransformer
 	lifecycle           *core.LifecycleService
 	store               core.BindingStore
@@ -144,6 +146,7 @@ func NewProvider(config Config) (*Provider, error) {
 
 	provider := &Provider{
 		logReaders:          config.LogReaders,
+		executors:           config.Executors,
 		transformer:         config.Transformer,
 		store:               config.Store,
 		nodeName:            config.NodeName,
@@ -308,10 +311,7 @@ func (p *Provider) GetContainerLogs(ctx context.Context, namespace, podName, con
 }
 
 func (p *Provider) RunInContainer(ctx context.Context, namespace, podName, containerName string, cmd []string, attach api.AttachIO) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return unsupportedMethod("exec")
+	return p.runInContainer(ctx, namespace, podName, containerName, cmd, attach)
 }
 
 func (p *Provider) AttachToContainer(ctx context.Context, namespace, podName, containerName string, attach api.AttachIO) error {

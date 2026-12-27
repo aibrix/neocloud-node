@@ -87,6 +87,27 @@ func TestLambdaSSHLogOptions(t *testing.T) {
 	}
 }
 
+func TestRunPodSSHExecOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		valid bool
+	}{
+		{"disabled", nil, true},
+		{"private key alone accepts any host key", []string{"--runpod-ssh-private-key-file=/keys/id"}, true},
+		{"full configuration", []string{"--runpod-ssh-private-key-file=/keys/id", "--runpod-ssh-known-hosts-file=/keys/hosts", "--runpod-ssh-user=root", "--runpod-ssh-register-key"}, true},
+		{"known hosts without private key", []string{"--runpod-ssh-known-hosts-file=/keys/hosts"}, false},
+		{"register without private key", []string{"--runpod-ssh-register-key"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseOptions(tc.args, emptyEnv)
+			if (err == nil) != tc.valid {
+				t.Fatalf("options error=%v valid=%t", err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestKubeletLogRoutePreservesExplicitZeroTail(t *testing.T) {
 	// VK's ContainerLogOpts.Tail collapses omitted tailLines and explicit zero.
 	// Verify our actual HTTP boundary restores that distinction for the provider.
